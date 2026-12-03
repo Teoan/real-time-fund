@@ -23,19 +23,56 @@ app/providers/aktools/
 
 ## 当前状态
 
-| 业务能力                  | 实现        | 真实 AKTools 联调                   |
-| ------------------------- | ----------- | ----------------------------------- |
-| searchFund                | ✅          | ❌ 待联调                           |
-| getFundDetail             | ✅          | ✅ 2026-09-13                       |
-| getFundLatestNav          | ✅          | ❌ 待联调                           |
-| getFundNavHistory         | ✅          | ❌ 待联调                           |
-| getFundHoldings           | ✅          | ❌ 待联调                           |
-| getStockFundamentals      | ✅          | ✅ 2026-09（stock_value_em）        |
-| getStockRoe               | ✅          | ✅ 2026-09-19（新浪财务指标）       |
-| getStockHkFinancial       | ✅          | ✅ 2026-09-19（港股财务指标）       |
-| getStockHkValueHistory    | ✅          | ✅ 2026-09-26（百度股市通估值历史） |
-| getStockUsFinancial       | ✅          | ✅ 2026-09-26（美股财务指标）       |
-| 其它（manager / rank 等） | ❌ 暂未实现 | ❌                                  |
+| 业务能力                  | 实现        | 真实 AKTools 联调                    |
+| ------------------------- | ----------- | ------------------------------------ |
+| searchFund                | ✅          | ❌ 待联调                            |
+| getFundDetail             | ✅          | ✅ 2026-09-13                        |
+| getFundLatestNav          | ✅          | ❌ 待联调                            |
+| getFundNavHistory         | ✅          | ❌ 待联调                            |
+| getFundHoldings           | ✅          | ❌ 待联调                            |
+| getStockFundamentals      | ✅          | ✅ 2026-09（stock_value_em）         |
+| getStockRoe               | ✅          | ✅ 2026-09-19（新浪财务指标）        |
+| getStockHkFinancial       | ✅          | ✅ 2026-09-19（港股财务指标）        |
+| getStockHkValueHistory    | ✅          | ✅ 2026-09-26（百度股市通估值历史）  |
+| getStockUsFinancial       | ✅          | ✅ 2026-09-26（美股财务指标）        |
+| getIndexValuationLg       | ✅          | ✅ 2026-12-03（乐咕指数 PE/PB 月频） |
+| getMarketTemperature      | ✅          | ✅ 2026-12-03（全A PE/PB 分位）      |
+| getMarketBreadth          | ✅          | ✅ 2026-12-03（涨跌家数/活跃度）     |
+| getTradeDates             | ✅          | ✅ 2026-12-03（新浪全量交易日）      |
+| getFundRiskMetrics        | ✅          | ✅ 2026-12-03（雪球风险指标）        |
+| getFundAssetAllocationXq  | ✅          | ✅ 2026-12-03（雪球资产配置）        |
+| getMacroSnapshot          | ✅          | ✅ 2026-12-03（国债/CPI/LPR/M2/PMI） |
+| getIndexDividendCsindex   | ✅          | ✅ 2026-12-03（中证股息率）          |
+| 其它（manager / rank 等） | ❌ 暂未实现 | ❌                                   |
+
+## 估值 / 宏观数据（2026-12-03 新增 8 项）
+
+这一批接口的共同定位：**只做展示与提示，不参与估值、盈亏、持仓计算**（唯一例外仍是 `fund_open_fund_rank_em`）。
+所有方法都遵循同一降级链：能力开关关闭 → `AktoolsUnsupportedError`；上游失败 / 空数据 → 返回 `null`；
+UI 侧每块独立 `useQuery`，某块为 `null` 就整块不渲染（不是显示「加载失败」）。
+
+| 能力                     | 上游接口                                               | 落点                                 | 关键约束                                                                                                           |
+| ------------------------ | ------------------------------------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| getIndexValuationLg      | stock_index_pe_lg + stock_index_pb_lg                  | 基金档案「概况」页（跟踪标的之下）   | **只有 6 个宽基**（上证50/沪深300/中证500/中证1000/创业板50/中证800），白名单外的 symbol 直接返回 `null`，不发请求 |
+| getMarketTemperature     | stock_a_ttm_lyr + stock_a_all_pb                       | 行情页顶部「市场温度」               | 分位是上游给的 0~1 小数，映射层原样透传，不自算                                                                    |
+| getMarketBreadth         | stock_market_activity_legu                             | 行情页顶部「市场温度」               | 429B / 盘中分钟级；缺失项归一为 `null` 而不是 0                                                                    |
+| getTradeDates            | tool_trade_date_hist_sina                              | app/lib/tradingCalendar.js（首选源） | 8797 行 / 360KB / 只到 2026-12-31，区间外必须回退 chinese-days                                                     |
+| getFundRiskMetrics       | fund_individual_analysis_xq                            | 基金档案「同业」页                   | **雪球口径**，与本地 fundMetrics.js 自算不可比较，UI 必须标注                                                      |
+| getFundAssetAllocationXq | fund_individual_detail_hold_xq                         | app/api/fund.js 资产配置兜底         | 仅在 pingzhongdata 的 Data_assetAllocation 缺失时使用                                                              |
+| getMacroSnapshot         | bond_zh_us_rate + macro_china_cpi/lpr/money_supply/pmi | 行情页底部「宏观利率」               | 5 源并发 + `Promise.allSettled`，任一失败只缺字段；首次约 4.6s（bond_zh_us_rate 单源 0.5~4.5s）                    |
+| getIndexDividendCsindex  | stock_zh_index_value_csindex                           | 档案「指数估值」的股息率             | 只回最近 ~20 个交易日、**无 PB**，故只借股息率                                                                     |
+
+实测（2026-12-03，本机直连实例）：
+
+- `stock_index_pe_lg?symbol=沪深300` 200 / 261 行 / 0.6s；PB 261 行 / 0.5s。中证红利、科创50 → 404（「请输入正确的参数」）；上证红利/中证100/上证180 → 500。
+- `stock_a_ttm_lyr` 264 行 / 0.56s（最新 2026-12-02：middlePETTM 32.78、quantileInAllHistoryMiddlePeTtm 0.31771）；`stock_a_all_pb` 264 行 / 0.68s。
+- `stock_market_activity_legu` 12 项 / 0.2s（上涨 3368、下跌 1690、涨停 91、跌停 16、活跃度 64.46%）。
+- `tool_trade_date_hist_sina` 8797 行 / 0.3s（1990-12-19 → 2026-12-31）。
+- `fund_individual_analysis_xq?symbol=110022` 3 行 / 0.24s（近1年 16.09/-1.14/27.31）；`fund_individual_detail_hold_xq?symbol=110022` 4 行 / 0.23s（股票 91.07 / 债券 0.68 / 现金 8.4 / 其他 0.11）。
+- `bond_zh_us_rate` 9401 行（最新 2026-12-02：中国 2Y 1.1688 / 10Y 1.5509）；`macro_china_cpi` 226 行（2026-10 同比 0.7）；`macro_china_lpr` 1578 行（2026-11-20 LPR1Y 3.0 / LPR5Y 3.5）；`macro_china_money_supply` 226 行（2026-10 M2 同比 7.1）；`macro_china_pmi` 227 行（2026-11 制造业 49.4 / 非制造业 49.7）。
+- `stock_zh_index_value_csindex?symbol=000300` 20 行（股息率1 2.96 / 股息率2 2.64）。
+- ⚠️ 实例对并发敏感：`-P6` 压测后 25s 内连已知可用接口都会瞬时 500，client 的 1 次重试 + 上层 `null` 降级就是为它准备的。
+- 注意 `macro_china_pmi_yearly` 只到 2025-08，已改用 `macro_china_pmi`（月度、含非制造业）。
 
 ## 港股持仓穿透（getStockHkFinancial / getStockHkValueHistory）
 

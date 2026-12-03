@@ -49,6 +49,14 @@
  * @property {boolean} getFinanceBreakfast  - 东财财经早餐（stock_info_cjzc_em，全部历史）
  * @property {boolean} getCaixinHighlights  - 财新数据通精选（stock_news_main_cx，100 条）
  * @property {boolean} getCctvNews          - 新闻联播文字稿（news_cctv，按日期取单日）
+ * @property {boolean} getIndexValuationLg  - 指数 PE/PB 月频历史（stock_index_pe_lg / stock_index_pb_lg，仅 6 个宽基）
+ * @property {boolean} getMarketTemperature - 全 A 估值温度（stock_a_ttm_lyr + stock_a_all_pb，自带历史分位）
+ * @property {boolean} getMarketBreadth     - 市场赚钱效应（stock_market_activity_legu：涨跌家数/涨停跌停/活跃度）
+ * @property {boolean} getTradeCalendar     - 全量交易日（tool_trade_date_hist_sina，1990 至今）
+ * @property {boolean} getFundRiskMetrics   - 单基金风险指标（fund_individual_analysis_xq：波动率/夏普/回撤，雪球口径）
+ * @property {boolean} getFundAssetAllocationXq - 单基金资产配置（fund_individual_detail_hold_xq：股票/债券/现金/其他）
+ * @property {boolean} getMacroSnapshot     - 宏观利率快照（国债收益率/CPI/LPR/M2/PMI）
+ * @property {boolean} getIndexDividendCsindex - 中证官方指数估值（stock_zh_index_value_csindex，只回 20 个交易日、含股息率）
  */
 
 const DEFAULT_CAPABILITIES = {
@@ -152,7 +160,34 @@ const DEFAULT_CAPABILITIES = {
   // 财新数据通最新 100 条：无时间字段，按上游顺序展示。
   getCaixinHighlights: true,
   // 新闻联播文字稿：按日期取单日，2016-03-30 至今。
-  getCctvNews: true
+  getCctvNews: true,
+
+  // ===== 指数/全市场估值 + 市场宽度（2026-12-03 15:5x 联调通过）=====
+  // 指数 PE/PB（乐咕乐股，月频 261 行）：沪深300 59KB/0.58s、PB 31KB/0.49s；
+  //   仅 6 个宽基可用，白名单见 AKTOOLS_LG_INDEX_SYMBOLS，未命中不发请求。
+  getIndexValuationLg: true,
+  // 全 A 估值温度（stock_a_ttm_lyr 121KB/0.55s + stock_a_all_pb 70KB/0.49s）：
+  //   月频 264 行，**自带**全历史/近十年分位字段，无需本地计算。
+  getMarketTemperature: true,
+  // 市场赚钱效应（stock_market_activity_legu）：429B/0.28s，12 个 item/value，盘中分钟级。
+  getMarketBreadth: true,
+  // ===== 交易日历（2026-12-03 联调通过）=====
+  // 新浪全量交易日 8797 行 / 360KB / 0.48s（1990-12-19 → 2026-12-31）。
+  //   ⚠️ 只到 2026-12-31，跨年仍需 jsDelivr chinese-days 兜底（见 app/lib/tradingCalendar.js）。
+  getTradeCalendar: true,
+  // ===== 基金风险指标 / 资产配置（雪球，2026-12-03 联调通过）=====
+  // 风险指标（fund_individual_analysis_xq）457B：近1/3/5 年年化波动率、年化夏普、最大回撤、同类对比。
+  //   ⚠️ 与本地 fundMetrics.js 自算口径不同，UI 必须标注「雪球口径」。
+  getFundRiskMetrics: true,
+  // 资产配置（fund_individual_detail_hold_xq）185B：股票/债券/现金/其他占比。
+  //   仅作东财 pingzhongdata Data_assetAllocation 缺失时的兜底。
+  getFundAssetAllocationXq: true,
+  // ===== 宏观利率（2026-12-03 联调通过）=====
+  // 中美国债收益率 + CPI + LPR + M2 + PMI，天级数据，5 个接口并发约 4.6s（首次），靠 1 天缓存摊薄。
+  getMacroSnapshot: true,
+  // ===== 中证官方指数估值（2026-12-03 联调通过）=====
+  // stock_zh_index_value_csindex：只回最近 20 个交易日、无 PB，仅用于补「股息率」。
+  getIndexDividendCsindex: true
 };
 
 export const AKTOOLS_CAPABILITIES = Object.freeze({ ...DEFAULT_CAPABILITIES });

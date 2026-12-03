@@ -21,29 +21,37 @@
 
 ## 2. 已接入的接口
 
-| AKShare 接口                             | 能力开关                    | 缓存 TTL                     | 用途                                           | UI 落点                                               |
-| ---------------------------------------- | --------------------------- | ---------------------------- | ---------------------------------------------- | ----------------------------------------------------- |
-| `fund_overview_em`                       | `getFundOverview`           | 24h                          | 管理费/托管费/销售服务费/规模/成立日/业绩基准  | 基金档案·概况 / 调研报告「基金档案」段                |
-| `fund_individual_detail_info_xq`         | `getFundFeeTiers`           | 24h                          | 申购（按金额）/赎回（按持有期）费率阶梯        | 基金档案·费率 / 交易弹框费率提示                      |
-| `fund_open_fund_info_em`（分红送配详情） | `getFundDividendDetail`     | 24h                          | 分红记录（除息日/每份分红）                    | 基金档案·分红                                         |
-| `fund_individual_achievement_xq`         | `getFundAchievement`        | 6h                           | 区间收益/最大回撤/同类排名                     | 基金档案·同业 / 调研报告「同业位置」段                |
-| `fund_individual_profit_probability_xq`  | `getFundProfitProbability`  | 24h                          | 持有 6 月/1/2/3 年的历史盈利概率               | 基金档案·同业                                         |
-| `fund_portfolio_industry_allocation_em`  | `getFundIndustryAllocation` | 24h                          | 基金自身披露的行业配置                         | 基金档案·组合                                         |
-| `fund_portfolio_bond_hold_em`            | `getFundBondHoldings`       | 24h                          | 债券持仓（债券型/固收+ 的实际敞口）            | 基金档案·组合                                         |
-| `fund_portfolio_change_em`               | `getFundPortfolioChange`    | 24h                          | 本季累计买入/卖出明细                          | 基金档案·组合                                         |
-| `fund_open_fund_rank_em`                 | `getFundRank`               | 1h（内存）/ 24h（IndexedDB） | 全市场跨周期业绩排行（近1周~成立来 + 手续费）  | 行情·榜单栏「业绩排行」tab                            |
-| `fund_value_estimation_em`               | `getFundValuationRank`      | 1min                         | 全市场盘中估值表（估算涨幅/实际涨幅/估算偏差） | 行情·榜单栏 估值涨幅 / 估值跌幅 / 实际涨幅 / 估值偏差 |
-| `stock_board_industry_name_em`           | `getSectorBoard`            | 5min                         | 行业板块行情（涨跌幅/领涨股/换手率）           | 行情·热门板块（行业）                                 |
-| `stock_board_concept_name_em`            | `getSectorBoard`            | 5min                         | 概念板块行情                                   | 行情·热门板块（概念）                                 |
-| `stock_sector_fund_flow_rank`            | `getSectorBoard`            | 5min                         | 板块今日主力净流入（按板块名合并进上两行）     | 行情·热门板块（按资金流入排序）                       |
-| `stock_info_global_cls`                  | `getMarketFlashCls`         | 60s                          | 财联社电报（symbol=全部/重点，20 条，无外链）  | 快讯·时间轴（财联社 / 重点电报 chip）                 |
-| `stock_info_global_em`                   | `getMarketFlashEm`          | 60s                          | 东财全球财经快讯（200 条）                     | 快讯·时间轴（东财）                                   |
-| `stock_info_global_sina`                 | `getMarketFlashSina`        | 60s                          | 新浪 7x24（20 条，标题由正文派生）             | 快讯·时间轴（新浪）                                   |
-| `stock_info_global_ths`                  | `getMarketFlashThs`         | 60s                          | 同花顺全球财经直播（20 条）                    | 快讯·时间轴（同花顺）                                 |
-| `stock_info_global_futu`                 | `getMarketFlashFutu`        | 60s                          | 富途牛牛快讯（50 条）                          | 快讯·时间轴（富途）                                   |
-| `stock_info_cjzc_em`                     | `getFinanceBreakfast`       | 6h                           | 财经早餐（全部历史 ~343 期，业务层裁到 50）    | 快讯·精选「财经早餐」卡                               |
-| `stock_news_main_cx`                     | `getCaixinHighlights`       | 1h                           | 财新数据通精选（100 条，无时间字段）           | 快讯·精选「财新精选」卡                               |
-| `news_cctv`                              | `getCctvNews`               | 24h                          | 新闻联播文字稿（按日期取单日）                 | 快讯·联播（日期切换）                                 |
+| AKShare 接口                                               | 能力开关                    | 缓存 TTL                     | 用途                                             | UI 落点                                               |
+| ---------------------------------------------------------- | --------------------------- | ---------------------------- | ------------------------------------------------ | ----------------------------------------------------- |
+| `fund_overview_em`                                         | `getFundOverview`           | 24h                          | 管理费/托管费/销售服务费/规模/成立日/业绩基准    | 基金档案·概况 / 调研报告「基金档案」段                |
+| `fund_individual_detail_info_xq`                           | `getFundFeeTiers`           | 24h                          | 申购（按金额）/赎回（按持有期）费率阶梯          | 基金档案·费率 / 交易弹框费率提示                      |
+| `fund_open_fund_info_em`（分红送配详情）                   | `getFundDividendDetail`     | 24h                          | 分红记录（除息日/每份分红）                      | 基金档案·分红                                         |
+| `fund_individual_achievement_xq`                           | `getFundAchievement`        | 6h                           | 区间收益/最大回撤/同类排名                       | 基金档案·同业 / 调研报告「同业位置」段                |
+| `fund_individual_profit_probability_xq`                    | `getFundProfitProbability`  | 24h                          | 持有 6 月/1/2/3 年的历史盈利概率                 | 基金档案·同业                                         |
+| `fund_portfolio_industry_allocation_em`                    | `getFundIndustryAllocation` | 24h                          | 基金自身披露的行业配置                           | 基金档案·组合                                         |
+| `fund_portfolio_bond_hold_em`                              | `getFundBondHoldings`       | 24h                          | 债券持仓（债券型/固收+ 的实际敞口）              | 基金档案·组合                                         |
+| `fund_portfolio_change_em`                                 | `getFundPortfolioChange`    | 24h                          | 本季累计买入/卖出明细                            | 基金档案·组合                                         |
+| `fund_open_fund_rank_em`                                   | `getFundRank`               | 1h（内存）/ 24h（IndexedDB） | 全市场跨周期业绩排行（近1周~成立来 + 手续费）    | 行情·榜单栏「业绩排行」tab                            |
+| `fund_value_estimation_em`                                 | `getFundValuationRank`      | 1min                         | 全市场盘中估值表（估算涨幅/实际涨幅/估算偏差）   | 行情·榜单栏 估值涨幅 / 估值跌幅 / 实际涨幅 / 估值偏差 |
+| `stock_board_industry_name_em`                             | `getSectorBoard`            | 5min                         | 行业板块行情（涨跌幅/领涨股/换手率）             | 行情·热门板块（行业）                                 |
+| `stock_board_concept_name_em`                              | `getSectorBoard`            | 5min                         | 概念板块行情                                     | 行情·热门板块（概念）                                 |
+| `stock_sector_fund_flow_rank`                              | `getSectorBoard`            | 5min                         | 板块今日主力净流入（按板块名合并进上两行）       | 行情·热门板块（按资金流入排序）                       |
+| `stock_info_global_cls`                                    | `getMarketFlashCls`         | 60s                          | 财联社电报（symbol=全部/重点，20 条，无外链）    | 快讯·时间轴（财联社 / 重点电报 chip）                 |
+| `stock_info_global_em`                                     | `getMarketFlashEm`          | 60s                          | 东财全球财经快讯（200 条）                       | 快讯·时间轴（东财）                                   |
+| `stock_info_global_sina`                                   | `getMarketFlashSina`        | 60s                          | 新浪 7x24（20 条，标题由正文派生）               | 快讯·时间轴（新浪）                                   |
+| `stock_info_global_ths`                                    | `getMarketFlashThs`         | 60s                          | 同花顺全球财经直播（20 条）                      | 快讯·时间轴（同花顺）                                 |
+| `stock_info_global_futu`                                   | `getMarketFlashFutu`        | 60s                          | 富途牛牛快讯（50 条）                            | 快讯·时间轴（富途）                                   |
+| `stock_info_cjzc_em`                                       | `getFinanceBreakfast`       | 6h                           | 财经早餐（全部历史 ~343 期，业务层裁到 50）      | 快讯·精选「财经早餐」卡                               |
+| `stock_news_main_cx`                                       | `getCaixinHighlights`       | 1h                           | 财新数据通精选（100 条，无时间字段）             | 快讯·精选「财新精选」卡                               |
+| `news_cctv`                                                | `getCctvNews`               | 24h                          | 新闻联播文字稿（按日期取单日）                   | 快讯·联播（日期切换）                                 |
+| `stock_index_pe_lg` + `stock_index_pb_lg`                  | `getIndexValuationLg`       | 24h                          | 宽基指数月频 PE/PB 序列（261 点，2005 起）+ 分位 | 基金档案·概况「指数估值」（A1）                       |
+| `stock_a_ttm_lyr` + `stock_a_all_pb`                       | `getMarketTemperature`      | 24h                          | 全 A 中位/平均 PE(TTM/LYR)、PB 及上游自带分位    | 行情页顶部「市场温度」（A2）                          |
+| `stock_market_activity_legu`                               | `getMarketBreadth`          | 60s                          | 涨跌/涨跌停家数、活跃度（盘中分钟级，429B）      | 行情页顶部「市场温度」（A3）                          |
+| `tool_trade_date_hist_sina`                                | `getTradeDates`             | 24h                          | 全量交易日 8797 行（1990-12-19 → 2026-12-31）    | `app/lib/tradingCalendar.js` 首选源（A5）             |
+| `fund_individual_analysis_xq`                              | `getFundRiskMetrics`        | 24h                          | 近 1/3/5 年年化波动率·夏普·最大回撤（雪球口径）  | 基金档案·同业「大周期风险指标」（B1）                 |
+| `fund_individual_detail_hold_xq`                           | `getFundAssetAllocationXq`  | 24h                          | 股票/债券/现金/其他占净值比（185B）              | pingzhongdata 资产配置缺失时的兜底（B2）              |
+| `bond_zh_us_rate` + `macro_china_cpi/lpr/money_supply/pmi` | `getMacroSnapshot`          | 24h                          | 中美国债收益率、CPI、LPR、M2、PMI 最新值         | 行情页底部「宏观利率」（B3）                          |
+| `stock_zh_index_value_csindex`                             | `getIndexDividendCsindex`   | 24h                          | 中证指数官方估值（仅 ~20 个交易日，含股息率）    | 档案「指数估值」的股息率（B4）                        |
 
 **设计边界（重要）**：这些数据**只做展示与提示，不参与估值、盈亏、持仓计算**，也**不参与指标画像评分**。任何接口挂了都只影响自己那一屏。
 
@@ -240,6 +248,43 @@ stock_info_global_futu,stock_info_cjzc_em,stock_news_main_cx,news_cctv
 - `stock_news_main_cx` 抓的是财新数据通页面，改版风险相对高；mapper 全字段容错，缺列只会变 null。
 - AKTools 自身有 60s 结果缓存，与本层 60s 内存缓存叠加 —— 「刷新」按钮通过 `force`
   穿透本层缓存，但 60s 内仍可能拿到 AKTools 的缓存副本，这属于刻意的限流保护。
+
+## 3.6 估值 / 宏观接口（2026-12-03 接入 8 项）
+
+同一套四步流程（probe → config → mapper+单测 → provider/capability → `app/api/fund.js` 薄封装），
+能力开关一次性置 `true`（每项都已用真实实例验证，证据见下表）。
+
+### 联调实测（2026-12-03，自建 AKTools 实例）
+
+| 接口                                               | 结果   | 体积 / 行数               | 耗时      | 备注                                                                                                     |
+| -------------------------------------------------- | ------ | ------------------------- | --------- | -------------------------------------------------------------------------------------------------------- |
+| `stock_index_pe_lg?symbol=沪深300`                 | ✅ 200 | 59KB / 261 行             | 596ms     | 月频 2005-04-29→2026-12-02；字段 滚动市盈率/静态市盈率/中位数/等权+指数点位                              |
+| `stock_index_pb_lg?symbol=沪深300`                 | ✅ 200 | 31KB / 261 行             | 493ms     | 市净率/市净率中位数/等权市净率                                                                           |
+| `stock_a_ttm_lyr`                                  | ✅ 200 | 121KB / 264 行            | 558ms     | 自带 quantileInAllHistory*/quantileInRecent10Years*（0~1 小数）                                          |
+| `stock_a_all_pb`                                   | ✅ 200 | 70KB / 264 行             | 684ms     | middlePB + 分位                                                                                          |
+| `stock_market_activity_legu`                       | ✅ 200 | 429B / 12 项              | 211ms     | 活跃度 '64.46%'、统计日期 'YYYY-MM-DD HH:mm:ss'                                                          |
+| `tool_trade_date_hist_sina`                        | ✅ 200 | 360KB / 8797 行           | 306ms     | 末点 2026-12-31                                                                                          |
+| `fund_individual_analysis_xq?symbol=110022`        | ✅ 200 | 457B / 3 行               | 238ms     | 近1年 16.09/-1.14/27.31、近5年 19.39/-0.5/46.25                                                          |
+| `fund_individual_detail_hold_xq?symbol=110022`     | ✅ 200 | 185B / 4 行               | 234ms     | 股票 91.07 / 债券 0.68 / 现金 8.4 / 其他 0.11                                                            |
+| `bond_zh_us_rate`                                  | ✅ 200 | 9401 行                   | 0.5~4.5s  | 波动大；最新 2026-12-02 中国 2Y 1.1688 / 10Y 1.5509                                                      |
+| `macro_china_cpi` / `money_supply` / `pmi` / `lpr` | ✅ 200 | 226 / 226 / 227 / 1578 行 | 0.19~1.0s | 最新：CPI 2026-10 同比 0.7；M2 2026-10 同比 7.1；PMI 2026-11 制造业 49.4；LPR 2026-11-20 1Y 3.0 / 5Y 3.5 |
+| `stock_zh_index_value_csindex?symbol=000300`       | ✅ 200 | 20 行                     | 310ms     | 只有最近 ~20 个交易日、**无 PB**，故只借股息率（2.96 / 2.64）                                            |
+
+### 口径与边界
+
+- **指数估值只覆盖 6 个宽基**（上证50/沪深300/中证500/中证1000/创业板50/中证800，白名单 `AKTOOLS_LG_INDEX_SYMBOLS`）。
+  行业/主题指数上游无序列：`resolveLgIndexSymbol` 返回 `null` 时**不发请求、整块不渲染**（不要显示「暂未开放」，否则像是功能坏了）。
+  实测 上证红利/中证100/上证180 → 500，中证红利/科创50 → 404（「请输入正确的参数」）。
+- **估值温度的分位是上游给的**，映射层原样透传 0~1 小数，绝不自算（自算需要完整历史序列，而这块卖点正是「上游算了 20 年」）。
+- **交易日历换源**：AKTools 优先、`chinese-days` 兜底，`isTradingDay` 保持同步签名。注入方式是在 `app/providers/aktools/index.js` 调 `setTradeDateProvider`，
+  不让 `app/lib/tradingCalendar.js` 静态依赖 provider（否则 node 单测要解析 `@/` 别名与整个 store 链）。上游只到 2026-12-31，区间外自动回退。
+- **风险指标是雪球口径**，与本地 `app/lib/fundMetrics.js` 自算的波动率/夏普不可比较，UI 单独成表并标注。
+- **宏观快照**用 `Promise.allSettled` 并发 5 源，任一失败只缺字段；整体 4~5s 首次加载，天级缓存，失败整卡隐藏。
+- **QDII 估值补位（A4）**：`fetchFundData` 主源（1/2/3/4）全部失败时，先用 `fetchAktoolsEstimateValuation` 从 `fund_value_estimation_em`
+  全表（849 行，含 51 只指数型 QDII）里按代码查一行当估值（`valuationSource: 'aktools_estimate'`，数据源编号 5），查不到才退回净值兜底。
+  注意该接口只接受 `symbol=全部`（传单只基金代码 → 404）。
+- ⚠️ **实例对并发敏感**：`-P6` 压测后 25s 内连已知可用接口都会瞬时 500（0.03s 就返回），25s 后自愈。
+  client 的 1 次重试 + 业务层 `null` 降级就是为它准备的，不要为此加长超时或无限重试。
 
 ## 4. 评估过但没接入的接口
 

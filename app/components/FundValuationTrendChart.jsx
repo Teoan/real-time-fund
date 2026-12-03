@@ -63,7 +63,10 @@ const SOURCES = {
   fundgz: '数据源 1',
   sina_ds2: '数据源 2',
   sina_ds3: '数据源 3',
-  supabase_qdii: '数据源 4'
+  supabase_qdii: '数据源 4',
+  // 数据源 5：主源全部失败时由 AKTools 全市场估值表（fund_value_estimation_em）补位，
+  // 主要覆盖 QDII / 指数联接，非用户可选项，故不给编号
+  aktools_estimate: 'AKTools 估算'
 };
 
 export default function FundValuationTrendChart({
@@ -144,7 +147,9 @@ export default function FundValuationTrendChart({
       fundgz: new Map(),
       sina_ds2: new Map(),
       sina_ds3: new Map(),
-      supabase_qdii: new Map()
+      supabase_qdii: new Map(),
+      // 数据源 5：AKTools 全市场估值表补位（见 app/api/fund.js fetchAktoolsEstimateValuation）
+      aktools_estimate: new Map()
     };
 
     rawData.forEach((row) => {

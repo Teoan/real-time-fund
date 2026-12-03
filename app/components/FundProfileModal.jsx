@@ -15,9 +15,12 @@ import {
   fetchFundProfitProbability,
   fetchFundIndustryAllocation,
   fetchFundBondHoldings,
-  fetchFundPortfolioChange
+  fetchFundPortfolioChange,
+  fetchIndexValuation,
+  fetchFundRiskMetrics
 } from '@/app/api/fund';
 import { buildFeeTierRows, formatFeeRate } from '@/app/lib/fundFees';
+import { describePercentile, resolveLgIndexSymbol } from '@/app/lib/indexValuation';
 
 /**
  * 基金档案弹框（只读）
@@ -28,6 +31,8 @@ import { buildFeeTierRows, formatFeeRate } from '@/app/lib/fundFees';
  *   - 分红：fund_open_fund_info_em(分红送配详情)
  *   - 同业：fund_individual_achievement_xq + fund_individual_profit_probability_xq
  *   - 组合：fund_portfolio_industry_allocation_em + fund_portfolio_bond_hold_em + fund_portfolio_change_em
+ *   - 指数估值（A1）：stock_index_pe_lg + stock_index_pb_lg（乐咕，月频、十余年）+ stock_zh_index_value_csindex（仅股息率）
+ *   - 风险指标（B1）：fund_individual_analysis_xq（雪球口径，近 1/3/5 年年化波动率/夏普/最大回撤）
  *
  * 每个模块独立 query：某个接口挂了只影响自己那一屏，其余照常展示。
  * 能力开关关闭时 fetcher 直接返回 null（见 app/api/fund.js），此处按 null 显示「暂未开放」，
@@ -173,7 +178,113 @@ function MiniTable({ head, rows }) {
   );
 }
 
-function OverviewTab({ code, query, feesQuery }) {
+/** 分位档位 → 颜色（与 indexValuation.describePercentile 的判定一致，越低越便宜） */
+const percentileColor = (label) => {
+  if (label === '低估') return '#059669';
+  if (label === '偏低') return '#0d9488';
+  if (label === '偏高') return '#d97706';
+  if (label === '高估') return '#dc2626';
+  return 'var(--text)';
+};
+
+/**
+ * A1：跟踪指数估值（PE / PB 当前值 + 近 5 年与全历史分位 + 股息率）。
+ *
+ * 数据源：AKTools → stock_index_pe_lg / stock_index_pb_lg（乐咕，月频、2005 年起，仅 6 个宽基指数），
+ * 股息率来自 stock_zh_index_value_csindex（中证官方，只有最近 20 个交易日、无 PB）。
+ * 只覆盖「宽基指数」：行业/主题指数上游没有历史序列，此时 symbol 为 null，整块不渲染。
+ */
+function IndexValuationSection({ symbol, query }) {
+  if (!symbol) return null;
+  const head = `指数估值（${symbol}）`;
+
+  if (query.isLoading) {
+    return (
+      <>
+        <SectionTitle>{head}</SectionTitle>
+        <Loading text="指数估值加载中…" />
+      </>
+    );
+  }
+
+  const data = query.data;
+  if (data == null) {
+    return (
+      <>
+        <SectionTitle>{head}</SectionTitle>
+        <Hint text="该指数暂无长周期估值数据（目前仅覆盖沪深300 / 中证500 / 中证1000 / 中证800 / 上证50 / 创业板50）" />
+      </>
+    );
+  }
+
+  const numText = (v, digits = 2) => (isNumber(v) && Number.isFinite(v) ? v.toFixed(digits) : '—');
+  const pctNode = (v) => {
+    if (!isNumber(v) || !Number.isFinite(v)) return '—';
+    const label = describePercentile(v);
+    return (
+      <span style={{ color: percentileColor(label) }}>
+        {v.toFixed(1)}%{label ? `（${label}）` : ''}
+      </span>
+    );
+  };
+  const rows = [
+    ['PE（滚动）', numText(data.peLyr), pctNode(data.peLyrPercentile5y), pctNode(data.peLyrPercentileAll)],
+    ['PE（静态）', numText(data.pe), pctNode(data.pePercentile5y), pctNode(data.pePercentileAll)],
+    ['PB', numText(data.pb), pctNode(data.pbPercentile5y), pctNode(data.pbPercentileAll)]
+  ];
+
+  return (
+    <>
+      <SectionTitle extra={`${data.date || '—'} · ${data.sampleCount} 个月`}>{head}</SectionTitle>
+      <MiniTable
+        head={['指标', '当前值', `近 ${Math.round(data.windowMonths / 12)} 年分位`, '全历史分位']}
+        rows={rows}
+      />
+      <div style={{ marginTop: 6 }}>
+        <InfoRow label="指数点位" value={numText(data.indexClose)} mono />
+        <InfoRow
+          label="股息率"
+          value={isNumber(data.dividendYield) && Number.isFinite(data.dividendYield) ? fmtPct(data.dividendYield) : '—'}
+          mono
+        />
+      </div>
+      <div style={{ marginTop: 8, fontSize: '11px', color: 'var(--muted)', lineHeight: 1.6 }}>
+        分位 = 当前值在该指标历史序列中的位置（越低越便宜），月频数据、每月初更新。估值高低不代表短期涨跌。
+      </div>
+    </>
+  );
+}
+
+/**
+ * B1：大周期风险指标（雪球口径）。
+ *
+ * ⚠️ 与首页持仓卡片里 fundMetrics.js 自算的年化波动率/夏普**不是同一算法**
+ * （样本区间与年化方式不同），故单独成表并显式标注口径，不与本地指标混列。
+ */
+function RiskMetricsSection({ query }) {
+  const items = isArray(query?.data?.items) ? query.data.items : [];
+  if (items.length === 0) return null;
+
+  const numText = (v, digits = 2) => (isNumber(v) && Number.isFinite(v) ? v.toFixed(digits) : '—');
+  const rows = items.map((item) => [
+    item.label,
+    fmtPct(item.volatility),
+    numText(item.sharpe),
+    fmtPct(item.maxDrawdown)
+  ]);
+
+  return (
+    <>
+      <SectionTitle extra="雪球口径">大周期风险指标</SectionTitle>
+      <MiniTable head={['周期', '年化波动率', '年化夏普', '最大回撤']} rows={rows} />
+      <div style={{ marginTop: 8, fontSize: '11px', color: 'var(--muted)', lineHeight: 1.6 }}>
+        以上为雪球披露的历史统计（近 1/3/5 年），与持仓卡片内按本地净值序列自算的波动率/夏普算法不同，数值不可直接比较。
+      </div>
+    </>
+  );
+}
+
+function OverviewTab({ code, query, feesQuery, indexSymbol, indexQuery }) {
   if (query.isLoading) return <Loading />;
   const data = query.data;
   if (data == null) return <Hint text="该基金暂无基本概况数据（或功能未开放）" />;
@@ -230,6 +341,8 @@ function OverviewTab({ code, query, feesQuery }) {
       <InfoRow label="业绩基准" value={fmtDate(data.benchmark)} />
       <InfoRow label="跟踪标的" value={data.trackingIndex || '无（非指数基金）'} />
       <InfoRow label="成立来分红" value={fmtDate(data.dividendSinceStart)} />
+
+      <IndexValuationSection symbol={indexSymbol} query={indexQuery} />
     </div>
   );
 }
@@ -297,7 +410,7 @@ function DividendTab({ query }) {
   );
 }
 
-function PeerTab({ achievementQuery, probabilityQuery }) {
+function PeerTab({ achievementQuery, probabilityQuery, riskQuery }) {
   const ach = achievementQuery.data;
   const prob = probabilityQuery.data;
 
@@ -338,6 +451,8 @@ function PeerTab({ achievementQuery, probabilityQuery }) {
           rows={probs.map((p) => [p.label, fmtPct(p.winRate, 0), fmtPct(p.avgReturn)])}
         />
       )}
+
+      <RiskMetricsSection query={riskQuery} />
 
       <div style={{ marginTop: 12, fontSize: '11px', color: 'var(--muted)', lineHeight: 1.6 }}>
         排名与概率均为历史统计，不构成未来收益预测。
@@ -494,6 +609,31 @@ export default function FundProfileModal({ fundCode, fundName, onClose }) {
     enabled: enabled && tab === 'portfolio'
   });
 
+  /**
+   * A1：跟踪标的 → 乐咕宽基指数名（industry/theme 指数上游无序列，返回 null → 不请求、不渲染）
+   */
+  const lgIndexSymbol = useMemo(
+    () => resolveLgIndexSymbol(overviewQuery.data?.trackingIndex),
+    [overviewQuery.data?.trackingIndex]
+  );
+
+  const indexValuationQuery = useQuery({
+    queryKey: qk.indexValuationLg(lgIndexSymbol || ''),
+    queryFn: () => fetchIndexValuation(lgIndexSymbol),
+    staleTime: PROFILE_STALE_MS,
+    enabled: enabled && Boolean(lgIndexSymbol)
+  });
+
+  /**
+   * B1：雪球大周期风险指标（近 1/3/5 年），仅在同业页需要
+   */
+  const riskMetricsQuery = useQuery({
+    queryKey: qk.fundRiskMetrics(code),
+    queryFn: () => fetchFundRiskMetrics(code),
+    staleTime: PROFILE_STALE_MS,
+    enabled: enabled && tab === 'peer'
+  });
+
   const changeQuery = useQuery({
     queryKey: qk.aktoolsFundPortfolioChange(code, changeSide === 'sell' ? '累计卖出' : '累计买入'),
     queryFn: () => fetchFundPortfolioChange(code, changeSide),
@@ -569,10 +709,24 @@ export default function FundProfileModal({ fundCode, fundName, onClose }) {
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', paddingRight: 2 }}>
-          {tab === 'overview' && <OverviewTab code={code} query={overviewQuery} feesQuery={feesQuery} />}
+          {tab === 'overview' && (
+            <OverviewTab
+              code={code}
+              query={overviewQuery}
+              feesQuery={feesQuery}
+              indexSymbol={lgIndexSymbol}
+              indexQuery={indexValuationQuery}
+            />
+          )}
           {tab === 'fees' && <FeesTab query={feesQuery} />}
           {tab === 'dividend' && <DividendTab query={dividendQuery} />}
-          {tab === 'peer' && <PeerTab achievementQuery={achievementQuery} probabilityQuery={probabilityQuery} />}
+          {tab === 'peer' && (
+            <PeerTab
+              achievementQuery={achievementQuery}
+              probabilityQuery={probabilityQuery}
+              riskQuery={riskMetricsQuery}
+            />
+          )}
           {tab === 'portfolio' && (
             <PortfolioTab
               industryQuery={industryQuery}

@@ -17,7 +17,17 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { isNumber } from 'lodash';
 import { columnVisibilityFeature, tableFeatures, useTable, flexRender } from '@tanstack/react-table';
-import { fetchFundValuationRanking, fetchFundPeriodReturns, fetchFundRankOpen, fetchHotSectors } from '../api/fund';
+import {
+  fetchFundValuationRanking,
+  fetchFundPeriodReturns,
+  fetchFundRankOpen,
+  fetchHotSectors,
+  fetchMarketTemperature,
+  fetchMarketBreadth,
+  fetchMacroSnapshot
+} from '../api/fund';
+import * as qk from '../lib/query-keys';
+import { describePercentile } from '../lib/indexValuation';
 import { cn } from '@/lib/utils';
 import { useStorageStore, useModalStore } from '../stores';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
@@ -75,6 +85,173 @@ const RANKING_TAB_METRIC = Object.freeze({
   actual: 'actual',
   deviation: 'deviation'
 });
+
+/** A股习惯：涨红跌绿 */
+const UP_COLOR = '#dc2626';
+const DOWN_COLOR = '#059669';
+
+/** 分位档位 → 文字颜色（与指标档位同一个 describePercentile） */
+const valuationTone = (percentile) => {
+  const label = describePercentile(percentile);
+  if (label === '低估') return 'text-emerald-600 dark:text-emerald-400';
+  if (label === '偏低') return 'text-teal-600 dark:text-teal-400';
+  if (label === '偏高') return 'text-amber-600 dark:text-amber-400';
+  if (label === '高估') return 'text-red-600 dark:text-red-400';
+  return 'text-foreground';
+};
+
+/** 指标小卡：label 在上、值在下，整体是一格玻璃底 */
+function StatCell({ label, value, tone, hint }) {
+  return (
+    <div className="flex flex-col gap-0.5 px-2.5 py-1.5 rounded-md bg-black/[0.03] dark:bg-white/[0.04] border border-black/5 dark:border-white/5 min-w-0">
+      <span className="text-[10px] text-muted-foreground whitespace-nowrap">{label}</span>
+      <span className={cn('text-[13px] font-semibold tabular-nums whitespace-nowrap', tone)}>{value}</span>
+      {hint ? <span className="text-[10px] text-muted-foreground whitespace-nowrap">{hint}</span> : null}
+    </div>
+  );
+}
+
+/**
+ * A2 + A3：市场温度条。
+ *
+ * 两块数据来源不同、刷新频率也不同，所以各自独立 useQuery：
+ *   - 估值温度（stock_a_ttm_lyr + stock_a_all_pb）：月频，天级缓存，分位由上游直接给出（0~1 小数）
+ *   - 市场宽度（stock_market_activity_legu）：盘中分钟级，前端 60s staleTime
+ * 任一块为 null（能力关闭 / 上游瞬时 500）只剪掉对应那一半，绝不影响下方榜单。
+ */
+function MarketSentimentStrip({ temperature, breadth }) {
+  const t = temperature || null;
+  const b = breadth || null;
+  if (!t && !b) return null;
+
+  const pct = (v, digits = 1) => (isNumber(v) && Number.isFinite(v) ? `${(v * 100).toFixed(digits)}%` : '—');
+  const num = (v, digits = 2) => (isNumber(v) && Number.isFinite(v) ? v.toFixed(digits) : '—');
+
+  return (
+    <div className="market-section">
+      <div className="market-section-header">
+        <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+          <h2 className="market-section-title whitespace-nowrap flex-shrink-0">市场温度</h2>
+          <span className="text-[10px] text-muted-foreground whitespace-nowrap">
+            {t?.date ? `估值 ${t.date} · 月频` : ''}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5 sm:gap-2">
+        {t ? (
+          <>
+            <StatCell
+              label="全A PE 中位"
+              value={num(t.peTtm)}
+              tone={valuationTone(isNumber(t.peTtmQuantile10y) ? t.peTtmQuantile10y * 100 : null)}
+              hint={t.peTtmQuantile10y != null ? `近十年分位 ${pct(t.peTtmQuantile10y)}` : undefined}
+            />
+            <StatCell
+              label="全A PB 中位"
+              value={num(t.pb)}
+              tone={valuationTone(isNumber(t.pbQuantile10y) ? t.pbQuantile10y * 100 : null)}
+              hint={t.pbQuantile10y != null ? `近十年分位 ${pct(t.pbQuantile10y)}` : undefined}
+            />
+          </>
+        ) : null}
+
+        {b ? (
+          <>
+            <StatCell label="上涨" value={isNumber(b.up) ? `${b.up} 家` : '—'} tone="text-red-600 dark:text-red-400" />
+            <StatCell
+              label="下跌"
+              value={isNumber(b.down) ? `${b.down} 家` : '—'}
+              tone="text-emerald-600 dark:text-emerald-400"
+            />
+            <StatCell
+              label="涨停"
+              value={isNumber(b.limitUp) ? `${b.limitUp} 家` : '—'}
+              tone="text-red-600 dark:text-red-400"
+            />
+            <StatCell
+              label="跌停"
+              value={isNumber(b.limitDown) ? `${b.limitDown} 家` : '—'}
+              tone="text-emerald-600 dark:text-emerald-400"
+            />
+            <StatCell
+              label="活跃度"
+              value={isNumber(b.activity) ? `${b.activity.toFixed(2)}%` : '—'}
+              hint={b.updatedAt ? String(b.updatedAt).slice(11, 16) : undefined}
+            />
+          </>
+        ) : null}
+      </div>
+
+      <div className="mt-2 text-[10px] text-muted-foreground">
+        估值分位越低越便宜（月频，仅供参考，不参与任何估值/收益计算）；涨跌家数与活跃度盘中实时，收盘后为当日终值。
+      </div>
+    </div>
+  );
+}
+
+/**
+ * B3：宏观利率与流动性快照。
+ *
+ * 5 个上游（国债收益率 / CPI / LPR / M2 / PMI）在 provider 内并发，天级缓存；
+ * 任一源缺失只隐藏对应指标，整块无数据则不渲染。
+ */
+function MacroSnapshotCard({ snapshot }) {
+  const snap = snapshot || null;
+  if (!snap) return null;
+  const bondRate = snap.bondRate || null;
+  const cpi = snap.cpi || null;
+  const lpr = snap.lpr || null;
+  const money = snap.moneySupply || null;
+  const pmi = snap.pmi || null;
+  const hasAny = Boolean(bondRate || cpi || lpr || money || pmi);
+  if (!hasAny) return null;
+
+  const pct = (v) => (isNumber(v) && Number.isFinite(v) ? `${v.toFixed(2)}%` : '—');
+  const num = (v, digits = 1) => (isNumber(v) && Number.isFinite(v) ? v.toFixed(digits) : '—');
+  const monthLabel = (m) => (typeof m === 'string' && m ? m : '');
+
+  return (
+    <div className="market-section">
+      <div className="market-section-header">
+        <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+          <h2 className="market-section-title whitespace-nowrap flex-shrink-0">宏观利率</h2>
+          <span className="text-[10px] text-muted-foreground whitespace-nowrap">
+            {[monthLabel(cpi?.month), monthLabel(money?.month), monthLabel(pmi?.month)].filter(Boolean)[0] || ''}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5 sm:gap-2">
+        {bondRate ? (
+          <>
+            <StatCell label="中国10Y国债" value={pct(bondRate.cn10y)} hint={bondRate.date || undefined} />
+            <StatCell label="中国2Y国债" value={pct(bondRate.cn2y)} />
+            <StatCell label="期限利差 10Y-2Y" value={pct(bondRate.spread10y2y)} />
+          </>
+        ) : null}
+        {cpi ? <StatCell label="CPI 同比" value={pct(cpi.yoy)} hint={cpi.month || undefined} /> : null}
+        {lpr ? (
+          <>
+            <StatCell label="LPR 1Y" value={pct(lpr.lpr1y)} hint={lpr.date || undefined} />
+            <StatCell label="LPR 5Y" value={pct(lpr.lpr5y)} />
+          </>
+        ) : null}
+        {money ? <StatCell label="M2 同比" value={pct(money.m2Yoy)} hint={money.month || undefined} /> : null}
+        {pmi ? (
+          <>
+            <StatCell label="制造业 PMI" value={num(pmi.manufacturing)} hint={pmi.month || undefined} />
+            <StatCell label="非制造业 PMI" value={num(pmi.nonManufacturing)} />
+          </>
+        ) : null}
+      </div>
+
+      <div className="mt-2 text-[10px] text-muted-foreground">
+        宏观数据按月度/日度披露，天级缓存；仅作市场环境参考，不参与任何估值/收益计算。
+      </div>
+    </div>
+  );
+}
 
 function FundDetailDialog({ cardDialogRow, getFundCardProps, setCardDialogRow }) {
   const isAnySubModalOpen = useModalStore(
@@ -163,6 +340,32 @@ export default function MarketTab({ onAddFund, getFundCardProps, isActive }) {
     queryFn: () => fetchHotSectors({ type: sectorFilter }),
     enabled: !!isActive,
     staleTime: 5 * 60 * 1000
+  });
+
+  /**
+   * A2：全A估值温度（月频、天级缓存）；A3：市场宽度（盘中分钟级）。
+   * 两个 query 都只在行情页激活时才跑，且失败只影响顶部信息条自己那一半。
+   */
+  const { data: marketTemperature } = useQuery({
+    queryKey: qk.marketTemperature(),
+    queryFn: fetchMarketTemperature,
+    enabled: !!isActive,
+    staleTime: 60 * 60 * 1000
+  });
+
+  const { data: marketBreadth } = useQuery({
+    queryKey: qk.marketBreadth(),
+    queryFn: fetchMarketBreadth,
+    enabled: !!isActive,
+    staleTime: 60 * 1000
+  });
+
+  /** B3：宏观快照（天级缓存，首次约 4.6s；失败整块隐藏，不阻塞榜单） */
+  const { data: macroSnapshot } = useQuery({
+    queryKey: qk.macroSnapshot(),
+    queryFn: fetchMacroSnapshot,
+    enabled: !!isActive,
+    staleTime: 60 * 60 * 1000
   });
 
   const filteredAndSortedSectors = useMemo(() => {
@@ -504,6 +707,9 @@ export default function MarketTab({ onAddFund, getFundCardProps, isActive }) {
 
   return (
     <div className="market-tab-container flex flex-col min-h-[60vh]">
+      {/* A2 估值温度 + A3 市场宽度 */}
+      <MarketSentimentStrip temperature={marketTemperature} breadth={marketBreadth} />
+
       {/* 热门板块 */}
       {(sectorsLoading || (sectorEstimates && sectorEstimates.length > 0)) && (
         <div className="market-section">
@@ -1058,6 +1264,10 @@ export default function MarketTab({ onAddFund, getFundCardProps, isActive }) {
           </div>
         </div>
       </div>
+
+      {/* B3 宏观利率与流动性 */}
+      <MacroSnapshotCard snapshot={macroSnapshot} />
+
       {/* 基金详情弹框 */}
       {(() => {
         const mappedFund = detailFund

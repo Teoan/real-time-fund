@@ -1401,3 +1401,496 @@ export const __test__extended = {
   parseNewsDateTimeParts,
   hashKey
 };
+
+// ============================================================================
+// 指数/全市场估值 · 市场宽度 · 交易日历 · 基金风险指标 · 宏观（2026-12-03 新增）
+//
+// 上游字段速查（均以 2026-12-03 实测返回为准）：
+//   stock_index_pe_lg:              日期 / 指数(点位) / 等权静态市盈率 / 静态市盈率 / 静态市盈率中位数 /
+//                                   等权滚动市盈率 / 滚动市盈率 / 滚动市盈率中位数
+//   stock_index_pb_lg:              日期 / 指数 / 市净率 / 等权市净率 / 市净率中位数
+//   stock_a_ttm_lyr:                date / middlePETTM / averagePETTM / middlePELYR / averagePELYR / close /
+//                                   quantileInAllHistory* / quantileInRecent10Years*（派生自上面四个口径）
+//   stock_a_all_pb:                 date / middlePB / equalWeightAveragePB / close / quantileIn*（同上）
+//   stock_market_activity_legu:     [{item, value}]：上涨/涨停/真实涨停/st st*涨停/下跌/跌停/真实跌停/
+//                                   st st*跌停/平盘/停牌/活跃度('64.46%')/统计日期('2026-12-03 15:00:00')
+//   tool_trade_date_hist_sina:      [{trade_date}]（8797 行，升序）
+//   fund_individual_analysis_xq:    周期('近1年') / 较同类风险收益比 / 较同类抗风险波动 / 年化波动率 /
+//                                   年化夏普比率 / 最大回撤
+//   fund_individual_detail_hold_xq: 资产类型 / 仓位占比
+//   bond_zh_us_rate:                日期 / 中国国债收益率2年|5年|10年|30年 / 中国国债收益率10年-2年 /
+//                                   美国国债收益率2年|5年|10年|30年 / 美国国债收益率10年-2年 / 中国GDP年增率
+//   macro_china_cpi:                月份('2026年10月份') / 全国-当月 / 全国-同比增长 / 全国-环比增长 / 全国-累计
+//   macro_china_lpr:                TRADE_DATE / LPR1Y / LPR5Y / RATE_1 / RATE_2
+//   macro_china_money_supply:       月份 / 货币和准货币(M2)-数量(亿元) / M2-同比增长 / M1 / M0 同构
+//   macro_china_pmi:                月份 / 制造业-指数 / 制造业-同比增长 / 非制造业-指数 / 非制造业-同比增长
+//   stock_zh_index_value_csindex:   日期 / 指数代码 / 指数中文简称 / 市盈率1 / 市盈率2 / 股息率1 / 股息率2
+//
+// 通用注意：宏观类接口的**行序不统一**（CPI/M2/PMI 最新在前，LPR/国债收益率最旧在前，
+// csindex 最新在前），因此所有「取最新」都必须按日期/月份排序后取，不能直接取 rows[0] 或 rows.at(-1)。
+// ============================================================================
+
+/** 'YYYY年MM月份' / 'YYYY年MM月' → 'YYYY-MM'；非法返回 null */
+const parseChineseMonth = (raw) => {
+  const s = pickString(raw);
+  if (!s) return null;
+  const m = s.match(/^(\d{4})\s*年\s*(\d{1,2})\s*月/);
+  if (!m) return null;
+  return `${m[1]}-${m[2].padStart(2, '0')}`;
+};
+
+/** 按 key 取「最大」的一条（key 为 YYYY-MM / YYYY-MM-DD 等可字典序比较的字符串） */
+const pickLatestBy = (items, getKey) => {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  let bestKey = null;
+  let bestItem = null;
+  items.forEach((item) => {
+    if (!item) return;
+    const key = getKey(item);
+    if (!key) return;
+    if (bestKey === null || String(key) > bestKey) {
+      bestKey = String(key);
+      bestItem = item;
+    }
+  });
+  return bestItem;
+};
+
+/**
+ * stock_index_pe_lg → [{ date, indexClose, pe, peLyr, peMedian, peLyrMedian, peEqualWeight, peEqualWeightLyr }]
+ * 其中 pe = 滚动市盈率（TTM，主口径）、peLyr = 静态市盈率；序列按日期升序。
+ */
+export const mapIndexPeRows = (rows) => {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  return rows
+    .map((row) => {
+      if (!row || typeof row !== 'object') return null;
+      const date = toIsoDate(row['日期']);
+      if (!date) return null;
+      return {
+        date,
+        indexClose: toFiniteNumber(row['指数']),
+        pe: toFiniteNumber(row['滚动市盈率']),
+        peLyr: toFiniteNumber(row['静态市盈率']),
+        peMedian: toFiniteNumber(row['滚动市盈率中位数']),
+        peLyrMedian: toFiniteNumber(row['静态市盈率中位数']),
+        peEqualWeight: toFiniteNumber(row['等权滚动市盈率']),
+        peEqualWeightLyr: toFiniteNumber(row['等权静态市盈率'])
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.date.localeCompare(b.date));
+};
+
+/**
+ * stock_index_pb_lg → [{ date, indexClose, pb, pbMedian, pbEqualWeight }]，按日期升序。
+ */
+export const mapIndexPbRows = (rows) => {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  return rows
+    .map((row) => {
+      if (!row || typeof row !== 'object') return null;
+      const date = toIsoDate(row['日期']);
+      if (!date) return null;
+      return {
+        date,
+        indexClose: toFiniteNumber(row['指数']),
+        pb: toFiniteNumber(row['市净率']),
+        pbMedian: toFiniteNumber(row['市净率中位数']),
+        pbEqualWeight: toFiniteNumber(row['等权市净率'])
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.date.localeCompare(b.date));
+};
+
+/**
+ * 合并 PE/PB 两条月频序列（按日期对齐）。
+ * 两者的日期集合理论上一致（同为乐咕月度口径），但仍以并集为准，缺失侧留 null。
+ *
+ * @returns {Array<{date: string, indexClose: number|null, pe: number|null, pb: number|null, ...}>}
+ */
+export const mergeIndexValuationRows = (peRows, pbRows) => {
+  const byDate = new Map();
+  const ensure = (date) => {
+    if (!byDate.has(date)) {
+      byDate.set(date, {
+        date,
+        indexClose: null,
+        pe: null,
+        peLyr: null,
+        peMedian: null,
+        peLyrMedian: null,
+        peEqualWeight: null,
+        peEqualWeightLyr: null,
+        pb: null,
+        pbMedian: null,
+        pbEqualWeight: null
+      });
+    }
+    return byDate.get(date);
+  };
+  // 统一用 `?? null` 落值：mapper 输出要保证「字段存在且为 null」，而不是 undefined
+  // （下游 computeIndexValuation / UI 都按 null 判空，undefined 会让 Object.keys 之类漏掉字段）
+  (Array.isArray(peRows) ? peRows : []).forEach((row) => {
+    if (!row?.date) return;
+    const merged = ensure(row.date);
+    merged.pe = row.pe ?? null;
+    merged.peLyr = row.peLyr ?? null;
+    merged.peMedian = row.peMedian ?? null;
+    merged.peLyrMedian = row.peLyrMedian ?? null;
+    merged.peEqualWeight = row.peEqualWeight ?? null;
+    merged.peEqualWeightLyr = row.peEqualWeightLyr ?? null;
+    if (merged.indexClose == null) merged.indexClose = row.indexClose ?? null;
+  });
+  (Array.isArray(pbRows) ? pbRows : []).forEach((row) => {
+    if (!row?.date) return;
+    const merged = ensure(row.date);
+    merged.pb = row.pb ?? null;
+    merged.pbMedian = row.pbMedian ?? null;
+    merged.pbEqualWeight = row.pbEqualWeight ?? null;
+    if (merged.indexClose == null) merged.indexClose = row.indexClose ?? null;
+  });
+  return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+};
+
+/**
+ * 全 A 估值温度：stock_a_ttm_lyr（PE）+ stock_a_all_pb（PB）的最新一行合并。
+ *
+ * 分位字段是上游**直接给出**的 0~1 小数（如 0.31771 = 31.77%），不自算。
+ * 任一接口为空时返回 null（UI 隐藏整块）。
+ */
+export const mapMarketTemperature = (peRows, pbRows) => {
+  const pe = pickLatestBy(
+    (Array.isArray(peRows) ? peRows : [])
+      .map((row) => {
+        if (!row || typeof row !== 'object') return null;
+        const date = toIsoDate(row.date);
+        if (!date) return null;
+        return {
+          date,
+          peTtm: toFiniteNumber(row.middlePETTM),
+          peTtmAvg: toFiniteNumber(row.averagePETTM),
+          peLyr: toFiniteNumber(row.middlePELYR),
+          peLyrAvg: toFiniteNumber(row.averagePELYR),
+          indexClose: toFiniteNumber(row.close),
+          peTtmQuantileAll: toFiniteNumber(row.quantileInAllHistoryMiddlePeTtm),
+          peTtmQuantile10y: toFiniteNumber(row.quantileInRecent10YearsMiddlePeTtm),
+          peTtmAvgQuantileAll: toFiniteNumber(row.quantileInAllHistoryAveragePeTtm),
+          peTtmAvgQuantile10y: toFiniteNumber(row.quantileInRecent10YearsAveragePeTtm),
+          peLyrQuantileAll: toFiniteNumber(row.quantileInAllHistoryMiddlePeLyr),
+          peLyrQuantile10y: toFiniteNumber(row.quantileInRecent10YearsMiddlePeLyr)
+        };
+      })
+      .filter(Boolean),
+    (item) => item.date
+  );
+  const pb = pickLatestBy(
+    (Array.isArray(pbRows) ? pbRows : [])
+      .map((row) => {
+        if (!row || typeof row !== 'object') return null;
+        const date = toIsoDate(row.date);
+        if (!date) return null;
+        return {
+          date,
+          pb: toFiniteNumber(row.middlePB),
+          pbEqualWeight: toFiniteNumber(row.equalWeightAveragePB),
+          pbQuantileAll: toFiniteNumber(row.quantileInAllHistoryMiddlePB),
+          pbQuantile10y: toFiniteNumber(row.quantileInRecent10YearsMiddlePB),
+          pbEqualWeightQuantileAll: toFiniteNumber(row.quantileInAllHistoryEqualWeightAveragePB),
+          pbEqualWeightQuantile10y: toFiniteNumber(row.quantileInRecent10YearsEqualWeightAveragePB)
+        };
+      })
+      .filter(Boolean),
+    (item) => item.date
+  );
+  if (!pe && !pb) return null;
+  const latestDate = pe?.date && pb?.date ? (pe.date > pb.date ? pe.date : pb.date) : pe?.date || pb?.date;
+  return {
+    date: latestDate,
+    indexClose: pe?.indexClose ?? null,
+    peTtm: pe?.peTtm ?? null,
+    peTtmAvg: pe?.peTtmAvg ?? null,
+    peLyr: pe?.peLyr ?? null,
+    peLyrAvg: pe?.peLyrAvg ?? null,
+    peTtmQuantileAll: pe?.peTtmQuantileAll ?? null,
+    peTtmQuantile10y: pe?.peTtmQuantile10y ?? null,
+    peTtmAvgQuantileAll: pe?.peTtmAvgQuantileAll ?? null,
+    peTtmAvgQuantile10y: pe?.peTtmAvgQuantile10y ?? null,
+    peLyrQuantileAll: pe?.peLyrQuantileAll ?? null,
+    peLyrQuantile10y: pe?.peLyrQuantile10y ?? null,
+    pb: pb?.pb ?? null,
+    pbEqualWeight: pb?.pbEqualWeight ?? null,
+    pbQuantileAll: pb?.pbQuantileAll ?? null,
+    pbQuantile10y: pb?.pbQuantile10y ?? null,
+    pbEqualWeightQuantileAll: pb?.pbEqualWeightQuantileAll ?? null,
+    pbEqualWeightQuantile10y: pb?.pbEqualWeightQuantile10y ?? null
+  };
+};
+
+/**
+ * stock_market_activity_legu → 市场宽度快照。
+ *
+ * 每一项都是 { item, value }；「活跃度」是 '64.46%' 字符串，「统计日期」是 'YYYY-MM-DD HH:mm:ss'。
+ * 缺失项归一为 null（不是 0，避免 UI 显示「0 家上涨」这种误导）。
+ */
+export const mapMarketBreadth = (rows) => {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const dict = new Map();
+  rows.forEach((row) => {
+    if (!row || typeof row !== 'object') return;
+    const key = pickString(row.item);
+    if (!key) return;
+    dict.set(key, row.value);
+  });
+  const num = (key) => toFiniteNumber(dict.get(key));
+  const rawDate = pickString(dict.get('统计日期'));
+  const snapshot = {
+    up: num('上涨'),
+    down: num('下跌'),
+    flat: num('平盘'),
+    suspended: num('停牌'),
+    limitUp: num('涨停'),
+    limitUpReal: num('真实涨停'),
+    limitDown: num('跌停'),
+    limitDownReal: num('真实跌停'),
+    activity: num('活跃度'),
+    date: rawDate ? toIsoDate(rawDate) : null,
+    updatedAt: rawDate || null
+  };
+  const hasAny = Object.keys(snapshot).some((k) => k !== 'date' && k !== 'updatedAt' && snapshot[k] != null);
+  return hasAny ? snapshot : null;
+};
+
+/**
+ * tool_trade_date_hist_sina → ['1990-12-19', ...]（去重、升序）。
+ * 只保留 ISO 日期字符串，方便直接用 Set 判断 + 二分查找。
+ */
+export const mapTradeDates = (rows) => {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const set = new Set();
+  rows.forEach((row) => {
+    if (!row || typeof row !== 'object') return;
+    const date = toIsoDate(row.trade_date ?? row['trade_date'] ?? row['日期']);
+    if (date) set.add(date);
+  });
+  return Array.from(set).sort();
+};
+
+/** '近1年' / '近3年' / '近5年' / '近6个月' → 月数；非法返回 null */
+const parsePeriodMonths = (label) => {
+  const s = pickString(label);
+  if (!s) return null;
+  const year = s.match(/([\d.]+)\s*年/);
+  if (year) {
+    const n = toFiniteNumber(year[1]);
+    return n == null ? null : Math.round(n * 12);
+  }
+  const month = s.match(/([\d.]+)\s*个?月/);
+  if (month) return toFiniteNumber(month[1]);
+  return null;
+};
+
+/**
+ * fund_individual_analysis_xq → [{ label, months, volatility, sharpe, maxDrawdown, riskReturnRatio, antiVolatility }]
+ *
+ * ⚠️ 雪球口径（与本地 fundMetrics.js 自算口径不同，UI 必须标注来源）。
+ * 数值均为百分数（16.09 = 16.09%），夏普是无量纲比值（-1.14）。
+ */
+export const mapFundRiskMetricsRows = (rows) => {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  return rows
+    .map((row) => {
+      if (!row || typeof row !== 'object') return null;
+      const label = pickString(row['周期']);
+      if (!label) return null;
+      return {
+        label,
+        months: parsePeriodMonths(label),
+        volatility: toFiniteNumber(row['年化波动率']),
+        sharpe: toFiniteNumber(row['年化夏普比率']),
+        maxDrawdown: toFiniteNumber(row['最大回撤']),
+        riskReturnRatio: toFiniteNumber(row['较同类风险收益比']),
+        antiVolatility: toFiniteNumber(row['较同类抗风险波动'])
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => (a.months == null ? 1e9 : a.months) - (b.months == null ? 1e9 : b.months));
+};
+
+/**
+ * fund_individual_detail_hold_xq → { stock, bond, cash, other, items }
+ * 仓位占比是百分数（91.07 = 91.07%）；同类型多行累加；未知类型并入 other。
+ */
+export const mapFundAssetAllocationRows = (rows) => {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const items = rows
+    .map((row) => {
+      if (!row || typeof row !== 'object') return null;
+      const type = pickString(row['资产类型']);
+      if (!type) return null;
+      return { type, weight: toFiniteNumber(row['仓位占比']) };
+    })
+    .filter(Boolean);
+  if (items.length === 0) return null;
+  const buckets = { stock: 0, bond: 0, cash: 0, other: 0 };
+  let hit = false;
+  items.forEach((item) => {
+    if (item.weight == null) return;
+    hit = true;
+    if (item.type.includes('股票')) buckets.stock += item.weight;
+    else if (item.type.includes('债')) buckets.bond += item.weight;
+    else if (item.type.includes('现金')) buckets.cash += item.weight;
+    else buckets.other += item.weight;
+  });
+  if (!hit) return null;
+  const round2 = (n) => Math.round(n * 100) / 100;
+  return {
+    stock: round2(buckets.stock),
+    bond: round2(buckets.bond),
+    cash: round2(buckets.cash),
+    other: round2(buckets.other),
+    items
+  };
+};
+
+/** bond_zh_us_rate 最新一行 → 中美国债收益率快照 */
+export const mapMacroBondRateRows = (rows) => {
+  const latest = pickLatestBy(
+    (Array.isArray(rows) ? rows : [])
+      .map((row) => {
+        if (!row || typeof row !== 'object') return null;
+        const date = toIsoDate(row['日期']);
+        if (!date) return null;
+        return {
+          date,
+          cn2y: toFiniteNumber(row['中国国债收益率2年']),
+          cn5y: toFiniteNumber(row['中国国债收益率5年']),
+          cn10y: toFiniteNumber(row['中国国债收益率10年']),
+          cn30y: toFiniteNumber(row['中国国债收益率30年']),
+          spread10y2y: toFiniteNumber(row['中国国债收益率10年-2年']),
+          us2y: toFiniteNumber(row['美国国债收益率2年']),
+          us5y: toFiniteNumber(row['美国国债收益率5年']),
+          us10y: toFiniteNumber(row['美国国债收益率10年']),
+          us30y: toFiniteNumber(row['美国国债收益率30年'])
+        };
+      })
+      .filter(Boolean),
+    (item) => item.date
+  );
+  return latest || null;
+};
+
+/** macro_china_cpi 最新一月 → { month, yoy, mom, cumulative } */
+export const mapMacroCpiRows = (rows) => {
+  const latest = pickLatestBy(
+    (Array.isArray(rows) ? rows : [])
+      .map((row) => {
+        if (!row || typeof row !== 'object') return null;
+        const month = parseChineseMonth(row['月份']);
+        if (!month) return null;
+        return {
+          month,
+          yoy: toFiniteNumber(row['全国-同比增长']),
+          mom: toFiniteNumber(row['全国-环比增长']),
+          cumulative: toFiniteNumber(row['全国-累计'])
+        };
+      })
+      .filter(Boolean),
+    (item) => item.month
+  );
+  return latest || null;
+};
+
+/** macro_china_lpr 最新一行 → { date, lpr1y, lpr5y, rate1, rate2 } */
+export const mapMacroLprRows = (rows) => {
+  const latest = pickLatestBy(
+    (Array.isArray(rows) ? rows : [])
+      .map((row) => {
+        if (!row || typeof row !== 'object') return null;
+        const date = toIsoDate(row.TRADE_DATE ?? row['TRADE_DATE'] ?? row['日期']);
+        if (!date) return null;
+        return {
+          date,
+          lpr1y: toFiniteNumber(row.LPR1Y),
+          lpr5y: toFiniteNumber(row.LPR5Y),
+          rate1: toFiniteNumber(row.RATE_1),
+          rate2: toFiniteNumber(row.RATE_2)
+        };
+      })
+      .filter(Boolean),
+    (item) => item.date
+  );
+  return latest || null;
+};
+
+/** macro_china_money_supply 最新一月 → { month, m2, m2Yoy, m1, m1Yoy, m0, m0Yoy }（数量单位：亿元） */
+export const mapMacroMoneySupplyRows = (rows) => {
+  const latest = pickLatestBy(
+    (Array.isArray(rows) ? rows : [])
+      .map((row) => {
+        if (!row || typeof row !== 'object') return null;
+        const month = parseChineseMonth(row['月份']);
+        if (!month) return null;
+        return {
+          month,
+          m2: toFiniteNumber(row['货币和准货币(M2)-数量(亿元)']),
+          m2Yoy: toFiniteNumber(row['货币和准货币(M2)-同比增长']),
+          m1: toFiniteNumber(row['货币(M1)-数量(亿元)']),
+          m1Yoy: toFiniteNumber(row['货币(M1)-同比增长']),
+          m0: toFiniteNumber(row['流通中的现金(M0)-数量(亿元)']),
+          m0Yoy: toFiniteNumber(row['流通中的现金(M0)-同比增长'])
+        };
+      })
+      .filter(Boolean),
+    (item) => item.month
+  );
+  return latest || null;
+};
+
+/** macro_china_pmi 最新一月 → { month, manufacturing, nonManufacturing } */
+export const mapMacroPmiRows = (rows) => {
+  const latest = pickLatestBy(
+    (Array.isArray(rows) ? rows : [])
+      .map((row) => {
+        if (!row || typeof row !== 'object') return null;
+        const month = parseChineseMonth(row['月份']);
+        if (!month) return null;
+        return {
+          month,
+          manufacturing: toFiniteNumber(row['制造业-指数']),
+          nonManufacturing: toFiniteNumber(row['非制造业-指数'])
+        };
+      })
+      .filter(Boolean),
+    (item) => item.month
+  );
+  return latest || null;
+};
+
+/**
+ * stock_zh_index_value_csindex → 最新一行 { date, name, pe1, pe2, dividendYield1, dividendYield2 }
+ *
+ * ⚠️ 上游只回最近 ~20 个交易日，且**没有 PB**，因此本接口只用于给指数估值区块补「股息率」。
+ */
+export const mapIndexDividendCsindexRows = (rows) => {
+  const latest = pickLatestBy(
+    (Array.isArray(rows) ? rows : [])
+      .map((row) => {
+        if (!row || typeof row !== 'object') return null;
+        const date = toIsoDate(row['日期']);
+        if (!date) return null;
+        return {
+          date,
+          name: pickString(row['指数中文简称']),
+          pe1: toFiniteNumber(row['市盈率1']),
+          pe2: toFiniteNumber(row['市盈率2']),
+          dividendYield1: toFiniteNumber(row['股息率1']),
+          dividendYield2: toFiniteNumber(row['股息率2'])
+        };
+      })
+      .filter(Boolean),
+    (item) => item.date
+  );
+  return latest || null;
+};

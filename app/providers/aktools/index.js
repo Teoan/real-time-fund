@@ -14,6 +14,7 @@ import { getQueryClient } from '@/app/lib/get-query-client';
 import { setAktoolBaseUrlResolver } from './aktools-client.js';
 import { defaultAktoolsProvider } from './aktools-provider.js';
 import { clearAllAktoolsCache } from './aktools-daily-cache.js';
+import { setTradeDateProvider } from '@/app/lib/tradingCalendar';
 
 export { AKTOOLS_CAPABILITIES, isCapabilitySupported } from './aktools-capabilities.js';
 
@@ -106,6 +107,19 @@ export {
  * 故 SSR / 构建期安全（不触碰 window/localStorage）。
  */
 setAktoolBaseUrlResolver(() => useSettingsStore.getState().aktoolsBaseUrl || '');
+
+/**
+ * 注入 AKTools 交易日取数（tradingCalendar 的首选源）。
+ *
+ * 为什么在 barrel 注入而不是在 tradingCalendar 里直接 import provider：
+ *   tradingCalendar 被 node 单测（app/lib/__tests__/tradingCalendar.test.js）直接引用，
+ *   若它静态依赖 provider，单测就要解析 '@/…' 别名与整个 store 链，等于把纯函数拖进浏览器环境。
+ *   注入式依赖让 tradingCalendar 在「未注入」时行为与改动前完全一致。
+ *
+ * 失败处理全在 tradingCalendar 侧（不写缓存 + 5 分钟退避 + 回退 chinese-days），此处无需 try/catch：
+ * provider 方法本身返回 Promise，异常会被 loadAktoolsTradeDates 的 catch 接住。
+ */
+setTradeDateProvider(() => defaultAktoolsProvider.getTradeDates());
 
 /**
  * 承载 AKTools 数据的 TanStack Query 键前缀。

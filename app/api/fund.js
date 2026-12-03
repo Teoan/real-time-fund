@@ -31,6 +31,7 @@ import {
   computePercentile,
   shrinkPercentile
 } from '@/app/lib/valuationEngine';
+import { computeIndexValuation, resolveLgIndexSymbol } from '@/app/lib/indexValuation';
 import {
   buildValuationScoreSeries,
   summarizeValuationSeries,
@@ -1141,6 +1142,9 @@ function normalizeValuationDataSource(dataSource) {
   if (n === 2) return 2;
   if (n === 3) return 3;
   if (n === 4) return 4;
+  // 5 = AKTools 全市场估值表（fund_value_estimation_em）：不是用户可选项，
+  // 只在数据源 1/2/3/4 全部失败时由 fetchAktoolsEstimateValuation 写入，见 fetchFundData 的降级分支
+  if (n === 5) return 5;
   return 1;
 }
 
@@ -1306,9 +1310,9 @@ export async function fetchBestValuationSource(code, jzrq, actualZzl) {
 /**
  * 调用 Supabase RPC 获取基金最佳数据源（从 fund_pingzhongdata 表中预计算的 source 字段）
  * @param {string} fundCode - 基金编码
- * @returns {Promise<number|null>} 数据源 ID (1/2/3) 或 null
+ * @returns {Promise<number|null>} 数据源 ID (1/2/3/4/5) 或 null
  */
-const SOURCE_NAME_TO_ID = { fundgz: 1, sina_ds2: 2, sina_ds3: 3, supabase_qdii: 4 };
+const SOURCE_NAME_TO_ID = { fundgz: 1, sina_ds2: 2, sina_ds3: 3, supabase_qdii: 4, aktools_estimate: 5 };
 
 export async function fetchFundBestSource(fundCode) {
   if (!isSupabaseConfigured) return null;
@@ -1383,7 +1387,7 @@ export async function fetchFundsBestSources(fundCodes) {
 /**
  * 按基金编码与数据源类型获取估值（天天基金 fundgz 或新浪估算曲线末点）。
  * @param {string} code - 基金编码
- * @param {number | string} [dataSource=1] - 1 天天基金；2、3 新浪估算不同口径；4 Supabase QDII
+ * @param {number | string} [dataSource=1] - 1 天天基金；2、3 新浪估算不同口径；4 Supabase QDII；5 AKTools 估值表（降级层）
  * @returns {Promise<UnifiedFundValuation>}
  */
 export async function fetchFundValuationBySource(code, dataSource = 1) {
@@ -1391,6 +1395,14 @@ export async function fetchFundValuationBySource(code, dataSource = 1) {
   if (!c) throw new Error('基金编码无效');
 
   const ds = normalizeValuationDataSource(dataSource);
+
+  // 数据源 5：AKTools 全市场估值表。不是用户可选项，只在降级链里被显式选中时使用
+  // （fetchFundData 的主源失败分支会直接调 fetchAktoolsEstimateValuation，无需经过这里）
+  if (ds === 5) {
+    const aktoolsEstimate = await fetchAktoolsEstimateValuation(c);
+    if (!aktoolsEstimate) throw new Error('aktools estimate no data');
+    return aktoolsEstimate;
+  }
 
   // 数据源 4：Supabase gs_qdii 表
   if (ds === 4) {
@@ -1502,6 +1514,51 @@ export const fetchFundConfirmDays = async (code) => {
   }
 };
 
+/**
+ * AKTools 全市场估值表里的单只基金估算值 —— 数据源 5（aktools_estimate）。
+ *
+ * 背景：QDII 盘中估值原先依赖 Supabase `gs_qdii`（best-valuation-source），
+ * 该实例已不可用（DNS 失效），导致 QDII 基金全部退化成「无估值」。
+ * 而 AKTools 的估值表（fund_value_estimation_em）本身就含 51 只指数型 QDII
+ * （161125 / 270042 / 000834 等），是最低成本的补位来源。
+ *
+ * 成本：表 849 行 / ~291KB / ~3.8s，但 provider 层已有 60s 内存缓存，
+ *      同一分钟内多次查找不会重复打上游；表里没有的基金直接返回 null 继续降级。
+ *
+ * @param {string} fundCode
+ * @returns {Promise<object|null>} 与 fetchFundValuationBySource 同构的对象
+ */
+export const fetchAktoolsEstimateValuation = async (fundCode) => {
+  const c = String(fundCode || '').trim();
+  if (!c) return null;
+  if (!AKTOOLS_PROVIDER?.capabilities?.getFundValuationRank) return null;
+  try {
+    const table = await AKTOOLS_PROVIDER.getFundValuationRank();
+    const rows = isArray(table?.rows) ? table.rows : [];
+    if (rows.length === 0) return null;
+    const row = rows.find((item) => item && item.code === c);
+    if (!row) return null;
+    const gszzl = row.estChange == null ? null : Number(row.estChange);
+    if (!Number.isFinite(gszzl)) return null;
+    const gsz = row.estValue == null ? null : Number(row.estValue);
+    const nav = row.nav == null ? null : Number(row.nav);
+    const navChange = row.navChange == null ? null : Number(row.navChange);
+    return {
+      code: c,
+      name: row.name || null,
+      gsz: Number.isFinite(gsz) ? gsz : null,
+      gszzl,
+      gztime: row.date ? `${row.date} 15:00:00` : null,
+      dwjz: Number.isFinite(nav) ? nav : null,
+      jzrq: row.date || null,
+      zzl: Number.isFinite(navChange) ? navChange : null,
+      valuationSource: 'aktools_estimate'
+    };
+  } catch {
+    return null;
+  }
+};
+
 export const fetchFundData = async (c, overrideDataSource) => {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     throw new Error('无浏览器环境');
@@ -1539,11 +1596,18 @@ export const fetchFundData = async (c, overrideDataSource) => {
     try {
       baseData = await gzPromise;
     } catch (e) {
-      try {
-        baseData = await fetchFundDataFallback(code);
-      } catch (fbErr) {
-        reject(fbErr);
-        return;
+      // 主源（1/2/3/4）全部失败：先试 AKTools 全市场估值表（数据源 5），
+      // 命中即用它当估值（QDII / 指数联接类覆盖率最高），否则再退回净值兜底。
+      const aktoolsEstimate = await fetchAktoolsEstimateValuation(code);
+      if (aktoolsEstimate) {
+        baseData = aktoolsEstimate;
+      } else {
+        try {
+          baseData = await fetchFundDataFallback(code);
+        } catch (fbErr) {
+          reject(fbErr);
+          return;
+        }
       }
     }
 
@@ -1684,6 +1748,37 @@ const parseFundStocksFromPayload = (json) => {
     if (hc || hn || hw) out.push({ code: hc, name: hn, weight: hw, change: null });
   }
   return out;
+};
+
+/**
+ * 资产配置兜底（B2）：股票/债券/现金/其他 占净值比。
+ *
+ * 主源是东财 pingzhongdata 的 Data_assetAllocation（含四类占净比）；当主源缺失
+ * （新基金、QDII、部分 ETF 联接的 pingzhongdata 就不带这段）时，用 AKTools 的
+ * fund_individual_detail_hold_xq（雪球口径，约 185B）补齐，输出结构与主源保持一致：
+ * `[{ name: '股票', value: 91.07 }, ...]`，value 单位同样是「占净值百分比」。
+ *
+ * 职责边界：只做展示数据兜底，不参与任何估值/盈亏计算；两个源都没有就返回空数组。
+ *
+ * @param {string} code
+ * @param {Array<{name: string, value: number}>} assetAllocation - 主源解析结果
+ * @returns {Promise<Array<{name: string, value: number}>>}
+ */
+const resolveAssetAllocationWithFallback = async (code, assetAllocation) => {
+  if (isArray(assetAllocation) && assetAllocation.length > 0) return assetAllocation;
+  try {
+    const xq = await fetchFundAssetAllocationXq(code);
+    if (!xq) return isArray(assetAllocation) ? assetAllocation : [];
+    const rows = [
+      { name: '股票', value: xq.stock },
+      { name: '债券', value: xq.bond },
+      { name: '现金', value: xq.cash },
+      { name: '其他', value: xq.other }
+    ].filter((row) => isNumber(row.value) && row.value > 0);
+    return rows.length > 0 ? rows : isArray(assetAllocation) ? assetAllocation : [];
+  } catch {
+    return isArray(assetAllocation) ? assetAllocation : [];
+  }
 };
 
 export const fetchFundHoldings = async (code) => {
@@ -1856,7 +1951,13 @@ export const fetchFundHoldings = async (code) => {
           assetAllocation = parsedSeries;
         } catch (e) {}
 
-        resolveH({ holdings, holdingsReportDate, holdingsIsLastQuarter, assetAllocation, holdingsFromEtf });
+        resolveH({
+          holdings,
+          holdingsReportDate,
+          holdingsIsLastQuarter,
+          assetAllocation: await resolveAssetAllocationWithFallback(code, assetAllocation),
+          holdingsFromEtf
+        });
         fundDebugLog('fetchFundHoldings resolved', {
           code,
           holdingsCount: holdings?.length || 0,
@@ -1865,8 +1966,14 @@ export const fetchFundHoldings = async (code) => {
           holdingsFromEtf: holdingsFromEtf?.code || null
         });
       })
-      .catch(() =>
-        resolveH({ holdings: [], holdingsReportDate: null, holdingsIsLastQuarter: false, assetAllocation: [] })
+      .catch(async () =>
+        resolveH({
+          holdings: [],
+          holdingsReportDate: null,
+          holdingsIsLastQuarter: false,
+          // 持仓接口整条挂掉时，资产配置仍可能通过 AKTools 雪球口径拿到
+          assetAllocation: await resolveAssetAllocationWithFallback(code, [])
+        })
       );
   });
 };
@@ -4555,6 +4662,103 @@ export const fetchFundPortfolioChange = async (fundCode, side = 'buy') => {
   const indicator = side === 'sell' ? '累计卖出' : '累计买入';
   return fetchFundProfile('getFundPortfolioChange', () => AKTOOLS_PROVIDER.getFundPortfolioChange(c, side));
 };
+
+// ============================================================================
+// 指数估值 / 市场温度 / 市场宽度 / 风险指标 / 宏观快照（2026-12-03）
+//
+// 与上面的档案类封装同一原则：能力开关关闭或上游失败一律返回 null，
+// UI 按 null 隐藏区块，不把「没数据」显示成「加载失败」。
+//
+// ⚠️ 这批数据只做展示与提示，**不参与估值、盈亏、持仓计算**
+//    （唯一例外仍是 fund_open_fund_rank_em 的「业绩排行」）。
+// ============================================================================
+
+/**
+ * 指数估值：月频 PE/PB 序列 → 当前值 + 全历史/近 5 年分位（+ 中证官方股息率）。
+ *
+ * @param {string} symbolOrTracking - 乐咕宽基名（'沪深300'）或基金「跟踪标的」原文
+ * @returns {Promise<null | {
+ *   symbol: string, date: string, pe: number|null, pePercentile5y: number|null,
+ *   pePercentileAll: number|null, pb: number|null, pbPercentile5y: number|null,
+ *   dividendYield: number|null, sampleCount: number
+ * }>}
+ */
+export const fetchIndexValuation = async (symbolOrTracking) => {
+  const symbol = resolveLgIndexSymbol(symbolOrTracking);
+  if (!symbol) return null;
+  const data = await fetchFundProfile('getIndexValuationLg', () => AKTOOLS_PROVIDER.getIndexValuationLg(symbol));
+  if (!data) return null;
+  const metrics = computeIndexValuation(data.rows);
+  if (!metrics) return null;
+  // 股息率来自中证官方指数估值（乐咕无此字段）：只回最近 20 个交易日，取最新一行
+  let dividendYield = null;
+  try {
+    const div = AKTOOLS_PROVIDER?.capabilities?.getIndexDividendCsindex
+      ? await AKTOOLS_PROVIDER.getIndexDividendCsindex(symbol)
+      : null;
+    dividendYield = div?.dividendYield1 ?? div?.dividendYield2 ?? null;
+  } catch {
+    dividendYield = null;
+  }
+  return {
+    symbol,
+    ...metrics,
+    dividendYield,
+    source: 'aktools',
+    fetchedAt: data.fetchedAt
+  };
+};
+
+/**
+ * 全 A 估值温度：中位/平均 PE(TTM/LYR)、PB 及其全历史/近十年分位（上游自带分位）。
+ * @returns {Promise<null | object>}
+ */
+export const fetchMarketTemperature = async () =>
+  fetchFundProfile('getMarketTemperature', () => AKTOOLS_PROVIDER.getMarketTemperature());
+
+/**
+ * 市场赚钱效应：上涨/下跌/涨跌停家数、活跃度（盘中分钟级）。
+ * @returns {Promise<null | object>}
+ */
+export const fetchMarketBreadth = async () =>
+  fetchFundProfile('getMarketBreadth', () => AKTOOLS_PROVIDER.getMarketBreadth());
+
+/**
+ * 单基金大周期风险指标（雪球口径）：近 1/3/5 年年化波动率、年化夏普、最大回撤。
+ *
+ * ⚠️ 与本地 fundMetrics.js 自算口径不同（样本区间/年化方式不同），
+ *    UI 必须标注「雪球口径」，不要与自算指标混排成同一列。
+ *
+ * @param {string} fundCode
+ * @returns {Promise<{code: string, items: Array}|null>}
+ */
+export const fetchFundRiskMetrics = async (fundCode) => {
+  const c = String(fundCode || '').trim();
+  if (!c) return null;
+  return fetchFundProfile('getFundRiskMetrics', () => AKTOOLS_PROVIDER.getFundRiskMetrics(c));
+};
+
+/**
+ * 单基金资产配置（雪球口径兜底）：股票/债券/现金/其他占净值比。
+ * 主源仍是东财 pingzhongdata 的 Data_assetAllocation；这里只在主源缺失时补位。
+ *
+ * @param {string} fundCode
+ * @returns {Promise<{code: string, stock: number, bond: number, cash: number, other: number}|null>}
+ */
+export const fetchFundAssetAllocationXq = async (fundCode) => {
+  const c = String(fundCode || '').trim();
+  if (!c) return null;
+  return fetchFundProfile('getFundAssetAllocationXq', () => AKTOOLS_PROVIDER.getFundAssetAllocationXq(c));
+};
+
+/**
+ * 宏观利率快照：中美国债收益率、CPI、LPR、M2、PMI。
+ * 5 个接口并发（首次约 4.6s），天级缓存；任一源失败只缺失对应字段。
+ * @returns {Promise<null | {bondRate: object|null, cpi: object|null, lpr: object|null,
+ *   moneySupply: object|null, pmi: object|null}>}
+ */
+export const fetchMacroSnapshot = async () =>
+  fetchFundProfile('getMacroSnapshot', () => AKTOOLS_PROVIDER.getMacroSnapshot());
 
 // ============================================================================
 // 市场快讯（快讯页）

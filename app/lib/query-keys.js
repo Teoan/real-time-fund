@@ -192,3 +192,32 @@ export const caixinHighlights = () => ['aktools', 'caixinHighlights'];
 
 /** @param {string} date - 新闻联播日期（YYYYMMDD） */
 export const cctvNews = (date) => ['aktools', 'cctvNews', String(date || '').trim()];
+
+// ============================================================================
+// AKTools 指数/全市场估值 + 市场广度 + 交易日历 + 风险指标 + 宏观（2026-12-03）
+// 工厂名必须与 aktools-provider.js 里 fetchCached 的第一个片段一致。
+// ============================================================================
+
+/** @param {string} symbol - 乐咕宽基中文名（沪深300 / 中证500 …），仅 6 个白名单指数 */
+export const indexValuationLg = (symbol) => ['aktools', 'indexValuationLg', String(symbol || '').trim()];
+
+/** 全 A 估值温度（PE/PB 分位） */
+export const marketTemperature = () => ['aktools', 'marketTemperature'];
+
+/** 涨跌家数 / 涨停跌停 / 活跃度（分钟级） */
+export const marketBreadth = () => ['aktools', 'marketBreadth'];
+
+/** 全量交易日集合（1990 至今） */
+export const tradeCalendar = () => ['aktools', 'tradeCalendar'];
+
+/** @param {string} code - 单基金大周期风险指标（雪球口径） */
+export const fundRiskMetrics = (code) => ['aktools', 'fundRiskMetrics', String(code || '').trim()];
+
+/** @param {string} code - 单基金资产配置兜底（雪球口径） */
+export const fundAssetAllocationXq = (code) => ['aktools', 'fundAssetAllocationXq', String(code || '').trim()];
+
+/** 宏观利率快照（国债收益率 / CPI / LPR / M2 / PMI） */
+export const macroSnapshot = () => ['aktools', 'macroSnapshot'];
+
+/** @param {string} code - 中证指数代码（000300 …），用于股息率 */
+export const indexDividendCsindex = (code) => ['aktools', 'indexDividendCsindex', String(code || '').trim()];

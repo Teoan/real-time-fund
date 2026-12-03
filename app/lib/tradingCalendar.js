@@ -1,7 +1,19 @@
 /**
- * A股交易日历：基于 chinese-days 节假日数据，严格判断某日期是否为交易日
- * 交易日 = 周一至周五 且 不在法定节假日
- * 调休补班日（周末变工作日）A股仍休市，故不视为交易日
+ * A股交易日历：优先使用 AKTools 全量交易日集合（新浪 tool_trade_date_hist_sina），
+ * 缺失/失败时回退 chinese-days 节假日数据。
+ *
+ * 为什么换源（2026-12-03）：
+ *   - chinese-days 只给「法定节假日」，A股还有临时休市（如极端天气、纪念日）与调休差异；
+ *   - 该数据来自 jsDelivr CDN，构建在国内 CDN 抖动时整年日历都拿不到，只能退化成「只排除周末」，
+ *     直接影响「延迟确认天数」「收益补录」等计算；
+ *   - AKTools 的交易日列表是**权威全量**（1990-12-19 起 8797 行、360KB、一次拉取即可覆盖全部年份）。
+ *
+ * 兼容性：
+ *   - 对外 API（hasHolidayData / loadHolidaysForYear / isTradingDay / getPrevTradingDay /
+ *     countTradingDaysBetween）签名与同步特性**完全不变**，调用方无需改动；
+ *   - AKTools 数据通过 setTradeDateProvider 注入（barrel 里注入，避免 lib 依赖 provider 造成
+ *     node 单测无法解析 '@/' 别名）；未注入时行为与改动前完全一致。
+ *   - AKTools 只到 2026-12-31，区间外的日期自动回退 chinese-days（见 isTradingDay）。
  */
 
 const CDN_BASE = 'https://cdn.jsdelivr.net/npm/chinese-days@1/dist/years';
@@ -9,6 +21,82 @@ const yearCache = new Map(); // year -> Set<dateStr> (holidays)，只在**加载
 const yearInFlight = new Map(); // year -> Promise，避免并发重复请求
 const yearRetryAfter = new Map(); // year -> 毫秒时间戳，失败后的退避截止时间
 const RETRY_BACKOFF_MS = 60 * 1000;
+
+// ===== AKTools 全量交易日（首选源）=====
+/** 由 app/providers/aktools/index.js 注入：() => Promise<{dates: string[]}|null> */
+let tradeDateProvider = null;
+/** 已加载的交易日集合（YYYY-MM-DD） */
+let aktoolsTradeDates = null;
+/** 已加载区间的首尾日期，用于判断某日期是否落在权威区间内 */
+let aktoolsRange = null;
+let aktoolsInFlight = null;
+let aktoolsRetryAt = 0;
+const AKTOOLS_RETRY_BACKOFF_MS = 5 * 60 * 1000;
+
+/**
+ * 注入 AKTools 交易日取数函数（在 provider barrel 里调用一次）。
+ * 传 null 可解除注入（单测用）。
+ * @param {null | (() => Promise<{dates: string[]}|null>)} fn
+ */
+export function setTradeDateProvider(fn) {
+  tradeDateProvider = typeof fn === 'function' ? fn : null;
+}
+
+/** AKTools 交易日是否已就绪（就绪后 isTradingDay 完全不再依赖 CDN 节假日） */
+export function hasAktoolsTradeDates() {
+  return aktoolsTradeDates !== null;
+}
+
+/**
+ * 加载 AKTools 全量交易日（幂等、带退避）。
+ *
+ * 失败时**不写缓存**，5 分钟后才允许重试（与节假日加载同样的教训：
+ * 早期把失败结果写成空集合，导致此后整天都按错的日历计算且无法自愈）。
+ *
+ * @param {{ silent?: boolean }} [options] - silent 用于后台预热，不打印告警
+ * @returns {Promise<Set<string>|null>}
+ */
+export async function loadAktoolsTradeDates(options = {}) {
+  if (!tradeDateProvider) return null;
+  if (aktoolsTradeDates) return aktoolsTradeDates;
+  if (aktoolsInFlight) return aktoolsInFlight;
+  if (Date.now() < aktoolsRetryAt) return null;
+
+  const task = (async () => {
+    try {
+      const data = await tradeDateProvider();
+      const dates = Array.isArray(data?.dates) ? data.dates : [];
+      const set = new Set(dates.filter((d) => typeof d === 'string' && d.length >= 10));
+      if (set.size === 0) throw new Error('交易日列表为空');
+      const sorted = [...set].sort();
+      aktoolsTradeDates = set;
+      aktoolsRange = { first: sorted[0], last: sorted[sorted.length - 1] };
+      aktoolsRetryAt = 0;
+      return set;
+    } catch (e) {
+      if (!options.silent) {
+        console.warn(
+          `[tradingCalendar] AKTools 交易日加载失败（${AKTOOLS_RETRY_BACKOFF_MS / 1000}s 后重试，期间回退 chinese-days）:`,
+          e
+        );
+      }
+      aktoolsRetryAt = Date.now() + AKTOOLS_RETRY_BACKOFF_MS;
+      return null;
+    } finally {
+      aktoolsInFlight = null;
+    }
+  })();
+
+  aktoolsInFlight = task;
+  return task;
+}
+
+/** 后台预热（不 await、不抛错）：只在首次 isTradingDay 调用时触发一次 */
+function primeAktoolsTradeDates() {
+  if (!tradeDateProvider || aktoolsTradeDates || aktoolsInFlight) return;
+  if (Date.now() < aktoolsRetryAt) return;
+  loadAktoolsTradeDates({ silent: true }).catch(() => {});
+}
 
 /**
  * 该年份的节假日数据是否已成功加载。
@@ -75,8 +163,9 @@ export async function loadHolidaysForYears(years) {
 /**
  * 判断某日期是否为 A股交易日
  *
- * 注意：该年节假日数据未加载（或加载失败）时，退化为「只排除周末」——结果可能把节假日
- * 误判为交易日。需要区分「确定」与「退化」时，配 `hasHolidayData(year)` 使用。
+ * 数据源优先级：AKTools 全量交易日（区间内，权威）→ chinese-days 节假日。
+ * 注意：两者都不可用时退化为「只排除周末」——结果可能把节假日误判为交易日。
+ * 需要区分「确定」与「退化」时，配 `hasAktoolsTradeDates()` / `hasHolidayData(year)` 使用。
  * @param {dayjs.Dayjs} date - dayjs 对象
  * @param {Map<number, Set<string>>} [cache] - 可选，已加载的年份缓存，默认使用内部 yearCache
  * @returns {boolean}
@@ -86,9 +175,22 @@ export function isTradingDay(date, cache = yearCache) {
   if (dayOfWeek === 0 || dayOfWeek === 6) return false;
 
   const dateStr = date.format('YYYY-MM-DD');
+
+  // ① AKTools 全量交易日（权威）：只在该日期落在已加载区间内才采信，
+  //    区间外（如 2027 年 AKShare 尚未更新）继续走下面的 chinese-days 兜底。
+  if (aktoolsTradeDates && aktoolsRange) {
+    if (dateStr >= aktoolsRange.first && dateStr <= aktoolsRange.last) {
+      return aktoolsTradeDates.has(dateStr);
+    }
+  } else {
+    // 首次调用时后台预热，不阻塞当前这几次同步判断
+    primeAktoolsTradeDates();
+  }
+
+  // ② chinese-days 节假日兜底（未加载该年数据时，仅排除周末）
   const year = date.year();
   const holidays = cache.get(year);
-  if (!holidays) return true; // 未加载该年数据时，仅排除周末
+  if (!holidays) return true;
   return !holidays.has(dateStr);
 }
 

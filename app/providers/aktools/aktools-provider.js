@@ -33,6 +33,8 @@ import {
   AKTOOLS_FUND_RANK_SYMBOLS,
   AKTOOLS_HK_VALUATION_INDICATORS,
   AKTOOLS_HK_VALUATION_PERIOD,
+  AKTOOLS_INDEX_CSINDEX_CODES,
+  AKTOOLS_LG_INDEX_SYMBOLS,
   AKTOOLS_METADATA
 } from './aktools-config.js';
 import { AKTOOLS_CAPABILITIES, isCapabilitySupported, mergeCapabilities } from './aktools-capabilities.js';
@@ -68,7 +70,21 @@ import {
   mapMarketFlashFutuRow,
   mapBreakfastRow,
   mapCaixinRow,
-  mapCctvRow
+  mapCctvRow,
+  mapIndexPeRows,
+  mapIndexPbRows,
+  mergeIndexValuationRows,
+  mapMarketTemperature,
+  mapMarketBreadth,
+  mapTradeDates,
+  mapFundRiskMetricsRows,
+  mapFundAssetAllocationRows,
+  mapMacroBondRateRows,
+  mapMacroCpiRows,
+  mapMacroLprRows,
+  mapMacroMoneySupplyRows,
+  mapMacroPmiRows,
+  mapIndexDividendCsindexRows
 } from './aktools-mappers.js';
 import { createAktoolsClient } from './aktools-client.js';
 
@@ -1108,6 +1124,220 @@ export function createAktoolsProvider(options = {}) {
     });
   };
 
+  /**
+   * 指数 PE/PB 月频序列（乐咕乐股：stock_index_pe_lg + stock_index_pb_lg）。
+   *
+   * - symbol 只接受 AKTOOLS_LG_INDEX_SYMBOLS 里的 6 个宽基中文名；未命中**返回 null 而不是抛错**
+   *   （UI 按 null 隐藏区块，不会把「该指数无估值数据」显示成「加载失败」）。
+   * - 两个接口并发请求，按日期对齐成一条序列（261 个月频点，约 30KB）。
+   * - 分位由调用方按窗口计算（见 app/lib/indexValuation.js），本层只给原始序列。
+   */
+  const getIndexValuationLg = async (symbol) => {
+    if (!isCapabilitySupported(capabilities, 'getIndexValuationLg')) {
+      throw new AktoolsUnsupportedError('AKTools Provider 未启用 getIndexValuationLg');
+    }
+    const name = String(symbol || '').trim();
+    if (!AKTOOLS_LG_INDEX_SYMBOLS.includes(name)) return null;
+    return fetchCached(
+      ['indexValuationLg', name],
+      async () => {
+        const [peRows, pbRows] = await Promise.all([
+          client.call(AKTOOLS_ENDPOINTS.getIndexPeLg, { symbol: name }),
+          client.call(AKTOOLS_ENDPOINTS.getIndexPbLg, { symbol: name })
+        ]);
+        const rows = mergeIndexValuationRows(mapIndexPeRows(peRows), mapIndexPbRows(pbRows));
+        if (rows.length === 0) return null;
+        const latest = rows[rows.length - 1];
+        return {
+          symbol: name,
+          rows,
+          latest,
+          dataDate: latest.date,
+          source: 'aktools',
+          fetchedAt: Date.now()
+        };
+      },
+      AKTOOLS_CACHE_TTL.getIndexPeLg
+    );
+  };
+
+  /**
+   * 全 A 估值温度（乐咕乐股：stock_a_ttm_lyr + stock_a_all_pb）。
+   * 上游直接给出全历史/近十年分位（0~1 小数），本层不再自算；两接口都空时返回 null。
+   */
+  const getMarketTemperature = async () => {
+    if (!isCapabilitySupported(capabilities, 'getMarketTemperature')) {
+      throw new AktoolsUnsupportedError('AKTools Provider 未启用 getMarketTemperature');
+    }
+    return fetchCached(
+      ['marketTemperature'],
+      async () => {
+        const [peRows, pbRows] = await Promise.all([
+          client.call(AKTOOLS_ENDPOINTS.getMarketPeTtm, {}),
+          client.call(AKTOOLS_ENDPOINTS.getMarketPb, {})
+        ]);
+        const snapshot = mapMarketTemperature(peRows, pbRows);
+        if (!snapshot) return null;
+        return { ...snapshot, source: 'aktools', fetchedAt: Date.now() };
+      },
+      AKTOOLS_CACHE_TTL.getMarketPeTtm
+    );
+  };
+
+  /**
+   * 市场赚钱效应 / 涨跌家数（乐咕乐股：stock_market_activity_legu，~429B）。
+   * 盘中分钟级变化；「活跃度」「统计日期」由 mapper 归一。
+   */
+  const getMarketBreadth = async () => {
+    if (!isCapabilitySupported(capabilities, 'getMarketBreadth')) {
+      throw new AktoolsUnsupportedError('AKTools Provider 未启用 getMarketBreadth');
+    }
+    return fetchCached(
+      ['marketBreadth'],
+      async () => {
+        const rows = await client.call(AKTOOLS_ENDPOINTS.getMarketBreadth, {});
+        const snapshot = mapMarketBreadth(rows);
+        if (!snapshot) return null;
+        return { ...snapshot, source: 'aktools', fetchedAt: Date.now() };
+      },
+      AKTOOLS_CACHE_TTL.getMarketBreadth
+    );
+  };
+
+  /**
+   * 全量交易日（新浪：tool_trade_date_hist_sina，1990-12-19 起 8797 行 / 360KB）。
+   *
+   * ⚠️ 上游只到 2026-12-31；跨年查询必须由业务层回退 jsDelivr chinese-days
+   * （见 app/lib/tradingCalendar.js 的 getAktoolsTradeDateSet）。
+   */
+  const getTradeDates = async () => {
+    if (!isCapabilitySupported(capabilities, 'getTradeCalendar')) {
+      throw new AktoolsUnsupportedError('AKTools Provider 未启用 getTradeCalendar');
+    }
+    return fetchCached(
+      ['tradeCalendar'],
+      async () => {
+        const rows = await client.call(AKTOOLS_ENDPOINTS.getTradeCalendar, {});
+        const dates = mapTradeDates(rows);
+        if (dates.length === 0) return null;
+        return {
+          dates,
+          first: dates[0],
+          last: dates[dates.length - 1],
+          count: dates.length,
+          source: 'aktools',
+          fetchedAt: Date.now()
+        };
+      },
+      AKTOOLS_CACHE_TTL.getTradeCalendar
+    );
+  };
+
+  /**
+   * 单基金风险指标（雪球：fund_individual_analysis_xq）。
+   * 3 行（近1年/近3年/近5年）：年化波动率 / 年化夏普 / 最大回撤 / 较同类风险收益比 / 较同类抗风险波动。
+   *
+   * ⚠️ 雪球口径，与本地 app/lib/fundMetrics.js 自算结果不同，UI 必须标注来源与口径。
+   */
+  const getFundRiskMetrics = async (code) => {
+    if (!isCapabilitySupported(capabilities, 'getFundRiskMetrics')) {
+      throw new AktoolsUnsupportedError('AKTools Provider 未启用 getFundRiskMetrics');
+    }
+    const c = String(code || '').trim();
+    if (!c) throw new AktoolsError('基金代码为空');
+    return fetchCached(
+      ['fundRiskMetrics', c],
+      async () => {
+        const rows = await client.call(AKTOOLS_ENDPOINTS.getFundRiskMetrics, { symbol: c });
+        const items = mapFundRiskMetricsRows(rows);
+        if (items.length === 0) return null;
+        return { code: c, items, source: 'aktools', fetchedAt: Date.now() };
+      },
+      AKTOOLS_CACHE_TTL.getFundRiskMetrics
+    );
+  };
+
+  /**
+   * 单基金资产配置（雪球：fund_individual_detail_hold_xq）。
+   * 4 行（股票/债券/现金/其他 + 仓位占比），仅作东财 pingzhongdata 缺失时的兜底。
+   */
+  const getFundAssetAllocationXq = async (code) => {
+    if (!isCapabilitySupported(capabilities, 'getFundAssetAllocationXq')) {
+      throw new AktoolsUnsupportedError('AKTools Provider 未启用 getFundAssetAllocationXq');
+    }
+    const c = String(code || '').trim();
+    if (!c) throw new AktoolsError('基金代码为空');
+    return fetchCached(
+      ['fundAssetAllocationXq', c],
+      async () => {
+        const rows = await client.call(AKTOOLS_ENDPOINTS.getFundAssetAllocation, { symbol: c });
+        const allocation = mapFundAssetAllocationRows(rows);
+        if (!allocation) return null;
+        return { code: c, ...allocation, source: 'aktools', fetchedAt: Date.now() };
+      },
+      AKTOOLS_CACHE_TTL.getFundAssetAllocation
+    );
+  };
+
+  /**
+   * 宏观利率快照：国债收益率 + CPI + LPR + M2 + PMI，5 个接口并发（首次约 4.6s）。
+   *
+   * 用 allSettled 而非 all：任一源挂掉仍返回其余指标（UI 按字段缺失逐项隐藏）。
+   * 5 个源全空才返回 null。
+   */
+  const getMacroSnapshot = async () => {
+    if (!isCapabilitySupported(capabilities, 'getMacroSnapshot')) {
+      throw new AktoolsUnsupportedError('AKTools Provider 未启用 getMacroSnapshot');
+    }
+    return fetchCached(
+      ['macroSnapshot'],
+      async () => {
+        const [bond, cpi, lpr, money, pmi] = await Promise.allSettled([
+          client.call(AKTOOLS_ENDPOINTS.getMacroBondRate, {}).then(mapMacroBondRateRows),
+          client.call(AKTOOLS_ENDPOINTS.getMacroCpi, {}).then(mapMacroCpiRows),
+          client.call(AKTOOLS_ENDPOINTS.getMacroLpr, {}).then(mapMacroLprRows),
+          client.call(AKTOOLS_ENDPOINTS.getMacroMoneySupply, {}).then(mapMacroMoneySupplyRows),
+          client.call(AKTOOLS_ENDPOINTS.getMacroPmi, {}).then(mapMacroPmiRows)
+        ]);
+        const unwrap = (r) => (r.status === 'fulfilled' ? r.value : null);
+        const snapshot = {
+          bondRate: unwrap(bond),
+          cpi: unwrap(cpi),
+          lpr: unwrap(lpr),
+          moneySupply: unwrap(money),
+          pmi: unwrap(pmi)
+        };
+        const hasAny = Object.values(snapshot).some(Boolean);
+        if (!hasAny) return null;
+        return { ...snapshot, source: 'aktools', fetchedAt: Date.now() };
+      },
+      AKTOOLS_CACHE_TTL.getMacroBondRate
+    );
+  };
+
+  /**
+   * 中证官方指数估值（stock_zh_index_value_csindex）：只补「股息率」。
+   * symbol 传乐咕宽基名（如「沪深300」），内部映射到中证代码（000300）；未登记返回 null。
+   */
+  const getIndexDividendCsindex = async (symbol) => {
+    if (!isCapabilitySupported(capabilities, 'getIndexDividendCsindex')) {
+      throw new AktoolsUnsupportedError('AKTools Provider 未启用 getIndexDividendCsindex');
+    }
+    const name = String(symbol || '').trim();
+    const code = AKTOOLS_INDEX_CSINDEX_CODES[name];
+    if (!code) return null;
+    return fetchCached(
+      ['indexDividendCsindex', code],
+      async () => {
+        const rows = await client.call(AKTOOLS_ENDPOINTS.getIndexValueCsindex, { symbol: code });
+        const latest = mapIndexDividendCsindexRows(rows);
+        if (!latest) return null;
+        return { ...latest, symbol: name, csindexCode: code, source: 'aktools', fetchedAt: Date.now() };
+      },
+      AKTOOLS_CACHE_TTL.getIndexValueCsindex
+    );
+  };
+
   const healthCheck = async () => client.healthCheck();
 
   return {
@@ -1145,6 +1375,14 @@ export function createAktoolsProvider(options = {}) {
     getFinanceBreakfast,
     getCaixinHighlights,
     getCctvNews,
+    getIndexValuationLg,
+    getMarketTemperature,
+    getMarketBreadth,
+    getTradeDates,
+    getFundRiskMetrics,
+    getFundAssetAllocationXq,
+    getMacroSnapshot,
+    getIndexDividendCsindex,
     healthCheck,
     /**
      * 清空本实例承载的全部缓存。

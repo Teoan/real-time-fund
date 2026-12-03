@@ -149,6 +149,45 @@ export const AKTOOLS_ENDPOINTS = Object.freeze({
   getSectorBoardConcept: 'stock_board_concept_name_em',
   // 板块资金流（东财）：今日主力净流入，按板块名与上面的板块表合并
   getSectorFundFlow: 'stock_sector_fund_flow_rank',
+  // ===== 指数/全市场估值 + 市场宽度（2026-12-03 联调通过）=====
+  // 指数 PE（乐咕乐股）：symbol=指数中文名，**月频** 261 行（2005-04-29 起），
+  //   仅 6 个宽基可用：上证50 / 沪深300 / 中证500 / 中证1000 / 创业板50 / 中证800
+  //   （上证红利/中证100/上证180 → 500，中证红利/科创50 → 404，见 AKTOOLS_LG_INDEX_SYMBOLS）
+  //   返回 日期/指数(点位)/等权静态市盈率/静态市盈率/静态市盈率中位数/等权滚动市盈率/滚动市盈率/滚动市盈率中位数
+  getIndexPeLg: 'stock_index_pe_lg',
+  // 指数 PB（乐咕乐股）：同上 symbol，返回 日期/指数/市净率/等权市净率/市净率中位数
+  getIndexPbLg: 'stock_index_pb_lg',
+  // 全 A 估值温度（乐咕乐股，月频 264 行）：中位/平均 PE(TTM/LYR) + close + 全历史/近十年分位
+  //   ✨ 自带 quantileInAllHistory*/quantileInRecent10Years* 字段，无需本地算分位
+  getMarketPeTtm: 'stock_a_ttm_lyr',
+  // 全 A PB（乐咕乐股，月频 264 行）：middlePB / equalWeightAveragePB + 两种分位
+  getMarketPb: 'stock_a_all_pb',
+  // 市场赚钱效应（乐咕乐股）：12 行 item/value（上涨/下跌/涨停/跌停/活跃度/统计日期），~429B
+  getMarketBreadth: 'stock_market_activity_legu',
+  // ===== 交易日历（2026-12-03 联调通过）=====
+  // 新浪全量交易日：8797 行（1990-12-19 → 2026-12-31），360KB，可替代 jsDelivr chinese-days
+  getTradeCalendar: 'tool_trade_date_hist_sina',
+  // ===== 基金风险指标 / 资产配置（雪球，2026-12-03 联调通过）=====
+  // 风险指标：3 行（近1年/近3年/近5年），年化波动率/年化夏普比率/最大回撤/较同类风险收益比/较同类抗风险波动，~457B
+  getFundRiskMetrics: 'fund_individual_analysis_xq',
+  // 资产配置：4 行（股票/债券/现金/其他 + 仓位占比），~185B。仅作 pingzhongdata 缺失时的兜底
+  getFundAssetAllocation: 'fund_individual_detail_hold_xq',
+  // ===== 宏观利率（2026-12-03 联调通过，均为天级数据）=====
+  // 中美国债收益率：日期/中国国债收益率2年、5年、10年、30年、10年-2年/美国同口径/GDP 年增率
+  //   不带 start_date 返回全量 225KB；传 start_date=YYYYMMDD 可裁剪
+  getMacroBondRate: 'bond_zh_us_rate',
+  // CPI（月度 226 行，最新在前）：月份/全国-当月/全国-同比增长/全国-环比增长/全国-累计
+  getMacroCpi: 'macro_china_cpi',
+  // LPR（1991 起 1578 行，旧在前）：TRADE_DATE/LPR1Y/LPR5Y/RATE_1/RATE_2（贷款基准利率）
+  getMacroLpr: 'macro_china_lpr',
+  // 货币供应（月度 226 行，最新在前）：月份/M2 数量+M2 同比/M1/M0
+  getMacroMoneySupply: 'macro_china_money_supply',
+  // PMI（月度 227 行，最新在前）：月份/制造业-指数/非制造业-指数
+  //   ⚠️ 不要用 macro_china_pmi_yearly：实测只到 2025-08（陈旧一年），macro_china_pmi 到 2026-11
+  getMacroPmi: 'macro_china_pmi',
+  // ===== 中证官方指数估值（2026-12-03 联调通过）=====
+  // symbol=指数代码（6 位），**只返回最近 20 个交易日**、无 PB；含 市盈率1/市盈率2/股息率1/股息率2
+  getIndexValueCsindex: 'stock_zh_index_value_csindex',
   getEtfSpot: 'fund_etf_spot_em',
   // 单股估值（用于持仓穿透）：AKShare stock_value_em，单只 A 股 6 位代码
   getStockFundamentals: 'stock_value_em',
@@ -360,7 +399,73 @@ export const AKTOOLS_CACHE_TTL = Object.freeze({
   getFinanceBreakfast: 6 * 60 * 60 * 1000,
   getCaixinHighlights: 60 * 60 * 1000,
   getCctvNews: ONE_DAY_MS,
+  // 指数估值 / 全 A 估值温度：月频数据（月底才更新），按天缓存已足够宽松
+  getIndexPeLg: ONE_DAY_MS,
+  getIndexPbLg: ONE_DAY_MS,
+  getMarketPeTtm: ONE_DAY_MS,
+  getMarketPb: ONE_DAY_MS,
+  // 市场赚钱效应：盘中分钟级变化，与估值表同粒度 1 分钟（单次仅 ~429B，成本可忽略）
+  getMarketBreadth: 60 * 1000,
+  // 交易日历：一年才变动一次，天级缓存即可（单次 360KB，靠缓存避免重复拉）
+  getTradeCalendar: ONE_DAY_MS,
+  // 基金风险指标（雪球，按周更新）与资产配置（季报）：天级
+  getFundRiskMetrics: ONE_DAY_MS,
+  getFundAssetAllocation: ONE_DAY_MS,
+  // 宏观利率：全部为月频/日频官方数据，天级缓存
+  getMacroBondRate: ONE_DAY_MS,
+  getMacroCpi: ONE_DAY_MS,
+  getMacroLpr: ONE_DAY_MS,
+  getMacroMoneySupply: ONE_DAY_MS,
+  getMacroPmi: ONE_DAY_MS,
+  // 中证官方指数估值（日频，但只回最近 20 个交易日）：天级
+  getIndexValueCsindex: ONE_DAY_MS,
   healthCheck: 5 * 60 * 1000
+});
+
+/**
+ * 乐咕乐股指数估值（stock_index_pe_lg / stock_index_pb_lg）支持的 symbol 白名单。
+ *
+ * ⚠️ 实测（2026-12-03）只有这 6 个返回 200；其它宽基会 500 或 404 报「请输入正确的参数」：
+ *   - 上证红利 / 中证100 / 上证180 → 500
+ *   - 中证红利 / 科创50 → 404
+ * 因此调用前必须查表，未命中直接返回 null（UI 隐藏该区块，不发请求）。
+ */
+export const AKTOOLS_LG_INDEX_SYMBOLS = Object.freeze([
+  '上证50',
+  '沪深300',
+  '中证500',
+  '中证1000',
+  '创业板50',
+  '中证800'
+]);
+
+/**
+ * 「跟踪标的」文案 → 乐咕 symbol 的别名表。
+ *
+ * 基金档案里的 trackingIndex 形如「沪深300指数」「中证500指数(000905)」「创业板50指数」，
+ * 需要先归一（去「指数」/取括号前/去代码）再匹配。匹配不上返回 null。
+ */
+export const AKTOOLS_LG_INDEX_ALIASES = Object.freeze({
+  沪深300: ['沪深300', '沪深300指数'],
+  上证50: ['上证50', '上证50指数'],
+  中证500: ['中证500', '中证500指数'],
+  中证1000: ['中证1000', '中证1000指数'],
+  创业板50: ['创业板50', '创业板50指数'],
+  中证800: ['中证800', '中证800指数']
+});
+
+/**
+ * 乐咕 symbol → 中证指数代码（stock_zh_index_value_csindex 的 symbol 参数）。
+ *
+ * 用于补「股息率」（乐咕无股息率字段，中证官方有）。创业板50 为中证/深证合编代码 399673。
+ */
+export const AKTOOLS_INDEX_CSINDEX_CODES = Object.freeze({
+  上证50: '000016',
+  沪深300: '000300',
+  中证500: '000905',
+  中证800: '000906',
+  中证1000: '000852',
+  创业板50: '399673'
 });
 
 export const AKTOOLS_REQUEST_TIMEOUT_MS = 60000;
